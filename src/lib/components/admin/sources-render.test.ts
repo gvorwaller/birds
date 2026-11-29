@@ -38,7 +38,7 @@ function source(over: Partial<AdminSource> = {}): AdminSource {
 		connectorAsOf: '2026-10-29T18:00:30Z',
 		connectorState: 'online',
 		outageSince: null,
-		regions: [{ code: 'NO-18', name: 'Nordland', open: true, loadedAt: '2026-10-29T12:00:00Z', window: null }],
+		regions: [{ code: 'NO-18', name: 'Nordland', open: true, loadedAt: '2026-10-29T12:00:00Z', window: null, nextReloadAt: null, reloading: false }],
 		loads: [],
 		oldestQueuedAt: null,
 		overdueLeases: 0,
@@ -148,9 +148,9 @@ describe('Admin → Sources folds (td-2219df)', () => {
 
 	it('starts every region list on "Choose a region…", so one tap never opens or loads the first region (td-99eebf)', () => {
 		const regions = [
-			{ code: 'SE-K', name: 'Blekinge län', open: false, loadedAt: null, window: null },
-			{ code: 'SE-F', name: 'Jönköpings län', open: false, loadedAt: null, window: null },
-			{ code: 'SE-AB', name: 'Stockholms län', open: true, loadedAt: null, window: null }
+			{ code: 'SE-K', name: 'Blekinge län', open: false, loadedAt: null, window: null, nextReloadAt: null, reloading: false },
+			{ code: 'SE-F', name: 'Jönköpings län', open: false, loadedAt: null, window: null, nextReloadAt: null, reloading: false },
+			{ code: 'SE-AB', name: 'Stockholms län', open: true, loadedAt: null, window: null, nextReloadAt: null, reloading: false }
 		];
 		const { body } = render(SourcesPanel, { props: { sources: [source({ regions })], form: null } });
 		const selects = [...body.matchAll(/<select name="region_code"[^>]*>([\s\S]*?)<\/select>/g)].map((m) => m[1]);
@@ -232,6 +232,26 @@ describe('Admin → Sources refresh and alerts (td-9fe839)', () => {
 		const none = render(SourcesPanel, { props: { sources: [source({ reloadable: 0, refreshDays: null })], form: null } }).body;
 		expect(text(none)).not.toContain('Reload loaded regions');
 		expect(none).toMatch(/<option value="off" selected/);
+	});
+
+	it('says which region reloads next and when, in the summary and the Region list (td-1571cf)', () => {
+		const region = (over: Partial<AdminSource['regions'][number]>) => ({ ...source().regions[0], ...over });
+		const at = (regions: AdminSource['regions'], over: Partial<AdminSource> = {}) =>
+			text(render(SourcesPanel, { props: { sources: [source({ regions, ...over })], form: null } }).body);
+		const t = at([
+			region({ nextReloadAt: '2026-11-05T17:00:00Z' }),
+			region({ code: 'NO-03', name: 'Trøndelag', nextReloadAt: '2026-11-05T16:00:00Z' })
+		]);
+		expect(t).toMatch(/Refresh Weekly · next Nov 5, \d{1,2}:\d{2} [AP]M \(Trøndelag\)/);
+		expect(t).toContain('Nordland (NO-18) — loaded Oct 29, 2026 · next reload Nov 5');
+		// Due: past the reading's clock (connectorAsOf, Oct 29 18:00:30Z).
+		expect(at([region({ nextReloadAt: '2026-10-29T17:00:00Z' })])).toContain('Refresh Weekly · next: Nordland, due now');
+		expect(at([region({ nextReloadAt: '2026-10-29T17:00:00Z' })])).toContain('— loaded Oct 29, 2026 · reload due');
+		const busy = at([region({ nextReloadAt: '2026-11-05T17:00:00Z', reloading: true })]);
+		expect(busy).toContain('Refresh Weekly · reloading Nordland now');
+		expect(busy).toContain('— loaded Oct 29, 2026 · reloading now');
+		// Refresh Off (the server gives no time): the setting alone.
+		expect(at([region({})], { refreshDays: null })).toMatch(/Refresh Off Refresh loaded regions/);
 	});
 
 	it('marks an automatic load as such instead of naming the admin it runs under', () => {

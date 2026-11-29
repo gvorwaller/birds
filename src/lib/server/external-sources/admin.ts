@@ -94,8 +94,20 @@ export interface AdminSource {
 	connectorState: ConnectorState | 'no_token';
 	/** An open outage: the last check-in before it. */
 	outageSince: string | null;
-	/** `open`: loads may be queued for the region (td-99eebf). */
-	regions: { code: string; name: string; open: boolean; loadedAt: string | null; window: { start: string; end: string } | null }[];
+	/**
+	 * `open`: loads may be queued for the region (td-99eebf). `nextReloadAt`:
+	 * when the automatic refresh first reloads it (null: it won't — refresh Off,
+	 * source off, closed or never loaded). `reloading`: a load is queued or running.
+	 */
+	regions: {
+		code: string;
+		name: string;
+		open: boolean;
+		loadedAt: string | null;
+		window: { start: string; end: string } | null;
+		nextReloadAt: string | null;
+		reloading: boolean;
+	}[];
 	loads: AdminLoad[];
 	oldestQueuedAt: string | null;
 	overdueLeases: number;
@@ -197,10 +209,32 @@ export async function adminSources(): Promise<AdminSource[]> {
 				  ORDER BY k.revoked_at NULLS FIRST, k.created_at DESC`,
 				[s.id]
 			),
-			query<{ code: string; name: string; queueable: boolean; finished_at: Date | null; window_start: string | null; window_end: string | null }>(
+			query<{
+				code: string;
+				name: string;
+				queueable: boolean;
+				finished_at: Date | null;
+				window_start: string | null;
+				window_end: string | null;
+				next_reload_at: Date | null;
+				reloading: boolean;
+			}>(
+				// next_reload_at: when the refresh pass's due rule (refresh.ts dueSql) first
+				// holds — the published data's retrieval, or the region's last automatic
+				// load if later, plus the interval. Only for a region the pass can reload.
 				`SELECT m.region_code AS code, r.name, m.queueable, d.finished_at,
-				        to_char(d.window_start, 'YYYY-MM-DD') AS window_start, to_char(d.window_end, 'YYYY-MM-DD') AS window_end
+				        to_char(d.window_start, 'YYYY-MM-DD') AS window_start, to_char(d.window_end, 'YYYY-MM-DD') AS window_end,
+				        CASE WHEN s.active AND s.refresh_days IS NOT NULL AND m.queueable AND d.retrieved_at IS NOT NULL THEN
+				          greatest(d.retrieved_at,
+				                   (SELECT max(a.created_at) FROM external_loads a
+				                     WHERE a.source_id = m.source_id AND a.region_code = m.region_code AND a.origin = 'auto'))
+				          + make_interval(days => s.refresh_days)
+				        END AS next_reload_at,
+				        EXISTS (SELECT 1 FROM external_loads q
+				                 WHERE q.source_id = m.source_id AND q.region_code = m.region_code
+				                   AND q.status IN ('queued', 'leased', 'staging')) AS reloading
 				   FROM external_region_map m JOIN regions r ON r.code = m.region_code
+				   JOIN external_sources s ON s.id = m.source_id
 				   LEFT JOIN external_loads d ON d.source_id = m.source_id AND d.region_code = m.region_code AND d.status = 'done'
 				  WHERE m.source_id = $1 ORDER BY r.name`,
 				[s.id]
@@ -351,7 +385,9 @@ export async function adminSources(): Promise<AdminSource[]> {
 				name: r.name,
 				open: r.queueable,
 				loadedAt: iso(r.finished_at),
-				window: r.window_start && r.window_end ? { start: r.window_start, end: r.window_end } : null
+				window: r.window_start && r.window_end ? { start: r.window_start, end: r.window_end } : null,
+				nextReloadAt: iso(r.next_reload_at),
+				reloading: r.reloading
 			})),
 			loads: loads.rows.map((l) => ({
 				id: l.id,

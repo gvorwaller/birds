@@ -16,7 +16,7 @@
 	import AdminBadge from './AdminBadge.svelte';
 	import { findTaxa } from '$lib/taxon-find';
 	import { loadReportCountText } from '$lib/external-reports';
-	import { REFRESH_DAYS_OPTIONS, refreshLabel } from '$lib/external-refresh-policy';
+	import { REFRESH_DAYS_OPTIONS, nextReload, refreshLabel, reloadState } from '$lib/external-refresh-policy';
 	import { CONNECTOR_STATE_LABEL, CONNECTOR_STATE_TONE } from '$lib/connector-health-policy';
 
 	type SourcesForm = { kind: 'sources'; ok: boolean; message: string } | null | undefined;
@@ -161,6 +161,26 @@
 	}
 	function when(iso: string): string {
 		return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+	}
+	function shortDay(iso: string): string {
+		return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+	}
+	/** The Region list's note on a region's automatic reload (Admin → Sources next reload). */
+	function regionReloadNote(r: AdminSource['regions'][number], asOf: string): string {
+		const st = reloadState(r, asOf);
+		if (!st) return '';
+		if (st.kind === 'reloading') return ' · reloading now';
+		if (st.kind === 'due') return ' · reload due';
+		return ` · next reload ${shortDay(st.at)}`;
+	}
+	/** The Refresh summary's note: which region reloads next, and when. */
+	function refreshNote(s: AdminSource): string {
+		if (s.refreshDays === null || !s.active) return '';
+		const n = nextReload(s.regions, s.connectorAsOf);
+		if (!n) return '';
+		if (n.kind === 'reloading') return ` · reloading ${n.name} now`;
+		if (n.kind === 'due') return ` · next: ${n.name}, due now`;
+		return ` · next ${when(n.at)} (${n.name})`;
 	}
 	function monthYear(day: string): string {
 		return new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -361,7 +381,7 @@
 							<option value="" disabled selected>Choose a region…</option>
 							{#each s.regions.filter((r) => r.open) as r (r.code)}
 								<option value={r.code}>
-									{r.name} ({r.code}){r.loadedAt ? ` — loaded ${ago(r.loadedAt)}` : ' — not loaded'}
+									{r.name} ({r.code}){r.loadedAt ? ` — loaded ${ago(r.loadedAt)}` : ' — not loaded'}{regionReloadNote(r, s.connectorAsOf)}
 								</option>
 							{/each}
 						</select>
@@ -381,7 +401,7 @@
 			<details class="sec">
 				<summary>
 					<h4>Refresh</h4>
-					<span class="muted sum-note">{refreshLabel(s.refreshDays)}</span>
+					<span class="muted sum-note">{refreshLabel(s.refreshDays)}{refreshNote(s)}</span>
 				</summary>
 				{@render notice(`${at}:refresh`)}
 				<form
@@ -405,7 +425,8 @@
 					</button>
 				</form>
 				<p class="muted">
-					Each loaded region reloads once its reports are older than this, one region at a time. A failed
+					Each loaded region reloads once its reports are older than this, one region at a time, at most one an
+					hour, and only while the connector is online. The Region list above shows each region's next reload. A failed
 					refresh keeps the previous reports and is tried again next interval. New taxa that need a match, and a
 					failed refresh, are sent as notifications to your devices.
 				</p>

@@ -100,3 +100,40 @@ export function alertPath(kind: 'new_unmatched' | 'refresh_failed', sourceId: st
 		? `/admin?tab=sources&unmatched=${id}#source-${sourceId}-unmatched`
 		: `/admin?tab=sources#source-${sourceId}`;
 }
+
+/** A region as Admin → Sources lists it, for the next-reload notes. */
+export interface ReloadRegion {
+	name: string;
+	/** When the automatic refresh first reloads it; null when it won't. */
+	nextReloadAt: string | null;
+	/** A load for it is queued or running. */
+	reloading: boolean;
+}
+
+export type ReloadState =
+	| { kind: 'reloading' }
+	/** Past its time: it goes on the next pass with a free slot and a live connector. */
+	| { kind: 'due' }
+	| { kind: 'at'; at: string };
+
+/** One region's automatic-reload state at `asOf` (the database's clock); null: none coming. */
+export function reloadState(r: ReloadRegion, asOf: string): ReloadState | null {
+	if (r.reloading) return { kind: 'reloading' };
+	if (!r.nextReloadAt) return null;
+	return new Date(r.nextReloadAt).getTime() <= new Date(asOf).getTime() ? { kind: 'due' } : { kind: 'at', at: r.nextReloadAt };
+}
+
+/**
+ * The source's next automatic reload: a region being reloaded now, else the
+ * one whose time comes first (the refresh pass takes the stalest first).
+ * Only regions the refresh covers count.
+ */
+export function nextReload(regions: readonly ReloadRegion[], asOf: string): ({ name: string } & ReloadState) | null {
+	const covered = regions.filter((r) => r.nextReloadAt);
+	const busy = covered.find((r) => r.reloading);
+	if (busy) return { name: busy.name, kind: 'reloading' };
+	const first = [...covered].sort((a, b) => a.nextReloadAt!.localeCompare(b.nextReloadAt!))[0];
+	if (!first) return null;
+	const st = reloadState(first, asOf)!;
+	return { name: first.name, ...st };
+}

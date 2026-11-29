@@ -19,7 +19,7 @@ import { newConnectorToken, tokenHash } from './auth';
 import { allowedWindowEnds, rowsDigest, windowStartFor } from './contract';
 import { resetIngestRateForTest } from './http';
 import { expireLeases, finishLoad, queueExternalLoad } from './lifecycle';
-import { reloadLoadedRegions, removeTaxonOverride, setTaxonOverride } from './admin';
+import { adminSources, reloadLoadedRegions, removeTaxonOverride, setTaxonOverride } from './admin';
 import { actions as adminActions } from '../../../routes/admin/+page.server';
 import { AUTO_LOAD_GAVE_UP, AUTO_LOAD_SOURCE_OFF, runRefreshPass } from './refresh';
 import { recordCheckIn } from './auth';
@@ -99,7 +99,6 @@ async function clean(): Promise<void> {
 		'external_records',
 		'external_place_month_species',
 		'external_unmatched',
-		'external_recent_reports',
 		'external_top_observers',
 		'external_top_localities',
 		'external_taxon_month',
@@ -748,6 +747,56 @@ describe('refresh pass: alerts', () => {
 		expect(r.alerts).toMatchObject({ sent: 1 });
 		const left = await query<{ endpoint: string }>(`SELECT endpoint FROM push_subscriptions WHERE user_id = $1`, [adminId]);
 		expect(left.rows.map((x) => x.endpoint)).toEqual([ENDPOINTS[1]]);
+	});
+});
+
+describe('Admin next reload', () => {
+	const regionOf = async (code: string) => (await adminSources()).find((x) => x.id === SRC)!.regions.find((r) => r.code === code)!;
+	const dbNow = async () => (await query<{ now: Date }>('SELECT now() AS now')).rows[0].now.getTime();
+	const DAY = 86_400_000;
+
+	it('shows the moment the refresh pass first queues the region, and reloading once it has', async () => {
+		await load(A);
+		await age(A, 3);
+		const r = await regionOf(A);
+		const off = new Date(r.nextReloadAt!).getTime() - (await dbNow());
+		// retrieved 3 days ago + 7 days: about 4 days from now.
+		expect(Math.abs(off - 4 * DAY)).toBeLessThan(60_000);
+		expect(r.reloading).toBe(false);
+		expect((await pass()).queued).toBeNull();
+		// Never loaded: no next reload.
+		expect((await regionOf(B)).nextReloadAt).toBeNull();
+
+		await age(A, 8);
+		expect(new Date((await regionOf(A)).nextReloadAt!).getTime()).toBeLessThan(await dbNow());
+		expect((await pass()).queued).toMatchObject({ regionCode: A });
+		expect((await regionOf(A)).reloading).toBe(true);
+	});
+
+	it('after an automatic failure, counts from that attempt, as the pass does', async () => {
+		await load(A);
+		await age(A, 8);
+		const q = (await pass()).queued!;
+		const l = await claim();
+		expect(l.id).toBe(q.loadId);
+		await call(failRoute, l.id, { ...fence(l), reason: 'down', retryable: false });
+		await query(`UPDATE external_loads SET created_at = now() - interval '2 days' WHERE id = $1`, [l.id]);
+		const r = await regionOf(A);
+		expect(r.reloading).toBe(false);
+		expect(Math.abs(new Date(r.nextReloadAt!).getTime() - (await dbNow()) - 5 * DAY)).toBeLessThan(60_000);
+		expect((await pass()).queued).toBeNull();
+	});
+
+	it('none while refresh is Off, the source is off, or the region is closed', async () => {
+		await load(A);
+		await query(`UPDATE external_sources SET refresh_days = NULL WHERE id = $1`, [SRC]);
+		expect((await regionOf(A)).nextReloadAt).toBeNull();
+		await query(`UPDATE external_sources SET refresh_days = 7, active = false WHERE id = $1`, [SRC]);
+		expect((await regionOf(A)).nextReloadAt).toBeNull();
+		await query(`UPDATE external_sources SET active = true WHERE id = $1`, [SRC]);
+		await query(`UPDATE external_region_map SET queueable = false WHERE source_id = $1 AND region_code = $2`, [SRC, A]);
+		expect((await regionOf(A)).nextReloadAt).toBeNull();
+		await query(`UPDATE external_region_map SET queueable = true WHERE source_id = $1 AND region_code = $2`, [SRC, A]);
 	});
 });
 
