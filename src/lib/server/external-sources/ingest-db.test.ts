@@ -81,7 +81,6 @@ async function cleanLoads(): Promise<void> {
 		'external_records',
 		'external_place_month_species',
 		'external_unmatched',
-		'external_recent_reports',
 		'external_top_observers',
 		'external_top_localities',
 		'external_taxon_month',
@@ -389,7 +388,6 @@ async function stagingRows(loadId: string): Promise<number> {
 		      + (SELECT COUNT(*) FROM external_stage_totals WHERE load_id = $1)
 		      + (SELECT COUNT(*) FROM external_stage_taxon_month WHERE load_id = $1)
 		      + (SELECT COUNT(*) FROM external_stage_localities WHERE load_id = $1)
-		      + (SELECT COUNT(*) FROM external_stage_recent WHERE load_id = $1)
 		      + (SELECT COUNT(*) FROM external_stage_diagnostics WHERE load_id = $1)
 		      + (SELECT COUNT(*) FROM external_stage_observers WHERE load_id = $1)
 		      + (SELECT COUNT(*) FROM external_stage_taxa WHERE load_id = $1)

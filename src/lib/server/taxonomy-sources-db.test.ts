@@ -233,7 +233,6 @@ describe.skipIf(!dbUp)('taxonomy refresh re-matches external sources (td-493c58)
 	afterAll(async () => {
 		await cleanRuns();
 		for (const t of [
-			'external_recent_reports',
 			'external_records',
 			'external_place_month_species',
 			'external_taxon_month',

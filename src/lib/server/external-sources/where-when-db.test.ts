@@ -104,7 +104,6 @@ async function publish(source: string) {
 async function cleanup() {
 	for (const table of [
 		'external_top_observers',
-		'external_recent_reports',
 		'external_top_localities',
 		'external_place_month_species',
 		'external_taxon_month',

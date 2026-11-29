@@ -46,7 +46,6 @@ const PUBLISHED = [
 	'external_records',
 	'external_place_month_species',
 	'external_unmatched',
-	'external_recent_reports',
 	'external_top_observers',
 	'external_top_localities',
 	'external_taxon_month',
