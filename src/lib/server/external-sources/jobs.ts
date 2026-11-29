@@ -8,6 +8,7 @@
  * words them the same way.
  */
 import { query } from '$lib/db';
+import { viewerError } from './reports';
 
 export interface ExternalLoadJob {
 	id: string;
@@ -78,7 +79,8 @@ export async function externalLoadsForUser(userId: number): Promise<ExternalLoad
 		} else if (l.status === 'done' || l.status === 'superseded') {
 			presentation = { state: 'complete' };
 		} else {
-			presentation = { state: 'failed', explanation: l.error ?? undefined };
+			// td-bb214e (CODEX1 code review round 7 F1): a viewer-facing projection.
+			presentation = { state: 'failed', explanation: viewerError(l.error) ?? undefined };
 		}
 		return {
 			id: l.id,
@@ -88,7 +90,7 @@ export async function externalLoadsForUser(userId: number): Promise<ExternalLoad
 			status: l.status,
 			startedAt: l.started_at?.toISOString() ?? null,
 			finishedAt: l.finished_at?.toISOString() ?? null,
-			error: l.error,
+			error: viewerError(l.error),
 			progress: p ? { unitsTotal: p.total, unitsDone: p.done, currentUnit: { name: p.phase } } : {},
 			presentation
 		};

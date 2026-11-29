@@ -34,6 +34,7 @@ import {
 	type RowsByKind
 } from './contract';
 import { deriveSpecies, lockSourceDerived } from './taxa';
+import { coverageFromSnapshot } from '$lib/external-coverage';
 
 export const LEASE_MINUTES = 10;
 export const MAX_ATTEMPTS = 3;
@@ -154,25 +155,6 @@ const STAGE: Record<ChunkKind, StageSpec> = {
 		fields: ['place_key', 'rank', 'locality', 'reports', 'lat', 'lon', 'uncertainty_m', 'placement'],
 		published: 'external_top_localities'
 	},
-	recent: {
-		table: 'external_stage_recent',
-		fields: [
-			'upstream_record_id',
-			'place_key',
-			'upstream_taxon_id',
-			'canonical_name',
-			'observed_on',
-			'count',
-			'locality',
-			'lat',
-			'lon',
-			'uncertainty_m',
-			'generalized',
-			'record_url',
-			'observer'
-		],
-		published: 'external_recent_reports'
-	},
 	diagnostics: { table: 'external_stage_diagnostics', fields: ['code', 'detail', 'count'], published: null },
 	observers: {
 		table: 'external_stage_observers',
@@ -219,7 +201,6 @@ const PUBLISHED_DELETE_ORDER = [
 	'external_records',
 	'external_place_month_species',
 	'external_unmatched',
-	'external_recent_reports',
 	'external_top_observers',
 	'external_top_localities',
 	'external_taxon_month',
@@ -632,6 +613,11 @@ export async function putChunk(
 
 /** Compare the manifest with what was actually received. */
 async function verifyManifest(c: Db, load: LoadRow, m: Manifest): Promise<void> {
+	// td-bb214e: every manifest states its records count (0 when there are
+	// none), checked first so no other comparison can mask a missing key.
+	if (!Object.prototype.hasOwnProperty.call(m.counts, 'records')) {
+		throw new IngestError(422, 'records_required', 'The manifest must state its records count (0 when there are none).');
+	}
 	const got = await c.query<{ chunk_id: string; kind: ChunkKind; rows: number; sha256: string }>(
 		`SELECT chunk_id, kind, rows, sha256 FROM external_load_chunks WHERE load_id = $1`,
 		[load.id]
@@ -665,7 +651,6 @@ async function verifyManifest(c: Db, load: LoadRow, m: Manifest): Promise<void> 
 		   SELECT place_key, 'totals' AS kind FROM external_stage_totals WHERE load_id = $1
 		   UNION ALL SELECT place_key, 'taxon_month' FROM external_stage_taxon_month WHERE load_id = $1
 		   UNION ALL SELECT place_key, 'localities' FROM external_stage_localities WHERE load_id = $1
-		   UNION ALL SELECT place_key, 'recent' FROM external_stage_recent WHERE load_id = $1
 		   UNION ALL SELECT place_key, 'observers' FROM external_stage_observers WHERE load_id = $1
 		   UNION ALL SELECT place_key, 'records' FROM external_stage_records WHERE load_id = $1
 		 ) x
@@ -686,7 +671,7 @@ async function verifyManifest(c: Db, load: LoadRow, m: Manifest): Promise<void> 
 		[load.id]
 	);
 	if (untaxed.rows[0]) {
-		throw new IngestError(422, 'unknown_taxon', `Record ${untaxed.rows[0].upstream_record_id} names a taxon that was never sent.`);
+		throw new IngestError(422, 'unknown_taxon', 'A record names a taxon that was never sent.');
 	}
 	// Every place has a total for every month, empty months as 0: a share is
 	// then never computed against a missing denominator.
@@ -699,6 +684,107 @@ async function verifyManifest(c: Db, load: LoadRow, m: Manifest): Promise<void> 
 	);
 	if (Number(missing.rows[0].n) > 0) {
 		throw new IngestError(422, 'totals_incomplete', `${missing.rows[0].n} place-months have no total; send 0 for empty months.`);
+	}
+}
+
+/**
+ * td-bb214e: the load's records must back what its own aggregates count,
+ * now that Latest reports reads every record. Each refusal is a 422 before
+ * the swap, so the published county stays as it was. The checks refuse a
+ * load whose aggregates and records contradict each other, the shape a lost
+ * or partial record spool produces; they are not a proof against every
+ * malformed manifest (plan: "What these finish checks are for").
+ */
+async function checkRecordsCover(c: Db, loadId: string, m: Manifest, finishNowForTest?: Date): Promise<void> {
+	// The coverage end, with finish's own transaction time as finished_at.
+	const now = finishNowForTest ?? (await c.query<{ now: Date }>(`SELECT now() AS now`)).rows[0].now;
+	const cov = coverageFromSnapshot(m.window_end, m.source_snapshot as Record<string, unknown>, m.retrieved_at, now);
+	if (cov.kind === 'invalid') {
+		throw new IngestError(
+			422,
+			'invalid_manifest',
+			'The coverage end (anchor) is invalid: `through` must be after window_end and no later than the UTC days of retrieval and finish.'
+		);
+	}
+	const args = [loadId, m.window_start, m.window_end];
+	// Failure reasons are shown to viewers, so they carry counts, never a record id.
+	const outside = await c.query<{ n: number }>(
+		`SELECT COUNT(*)::int AS n FROM external_stage_records
+		  WHERE load_id = $1 AND (observed_on < $2::date OR observed_on > $3::date)`,
+		[loadId, m.window_start, cov.end]
+	);
+	if (outside.rows[0].n > 0) {
+		throw new IngestError(422, 'records_required', `${outside.rows[0].n} records are dated outside the load's coverage.`);
+	}
+	// Every county taxon-month cell is backed by that many records of the pair.
+	const cell = await c.query<{ upstream_taxon_id: string; month: number }>(
+		`WITH rc AS (
+		   SELECT upstream_taxon_id, canonical_name, extract(month FROM observed_on)::int AS month, COUNT(*) AS n
+		     FROM external_stage_records WHERE load_id = $1 AND observed_on BETWEEN $2::date AND $3::date
+		    GROUP BY 1, 2, 3)
+		 SELECT tm.upstream_taxon_id, tm.month FROM external_stage_taxon_month tm
+		   LEFT JOIN rc ON rc.upstream_taxon_id = tm.upstream_taxon_id AND rc.canonical_name = tm.canonical_name AND rc.month = tm.month
+		  WHERE tm.load_id = $1 AND tm.place_key = tm.region_code AND tm.reports > COALESCE(rc.n, 0)
+		  LIMIT 1`,
+		args
+	);
+	if (cell.rows[0]) {
+		throw new IngestError(
+			422,
+			'records_required',
+			`Taxon ${cell.rows[0].upstream_taxon_id} in month ${cell.rows[0].month} counts more reports than its records.`
+		);
+	}
+	// Municipal cells never exceed the county's (a missing county cell is 0).
+	const muniCell = await c.query<{ upstream_taxon_id: string; month: number }>(
+		`WITH m AS (
+		   SELECT upstream_taxon_id, canonical_name, month, SUM(reports) AS r
+		     FROM external_stage_taxon_month WHERE load_id = $1 AND place_key <> region_code GROUP BY 1, 2, 3)
+		 SELECT m.upstream_taxon_id, m.month FROM m
+		   LEFT JOIN external_stage_taxon_month k ON k.load_id = $1 AND k.place_key = k.region_code
+		        AND k.upstream_taxon_id = m.upstream_taxon_id AND k.canonical_name = m.canonical_name AND k.month = m.month
+		  WHERE m.r > COALESCE(k.reports, 0)
+		  LIMIT 1`,
+		[loadId]
+	);
+	if (muniCell.rows[0]) {
+		throw new IngestError(
+			422,
+			'records_required',
+			`Taxon ${muniCell.rows[0].upstream_taxon_id} in month ${muniCell.rows[0].month} counts more municipal reports than county ones.`
+		);
+	}
+	// The county's species-keyed reports per month (a lower bound: reports
+	// minus unkeyed) are backed by species-rank records; municipal sums never
+	// exceed the county's.
+	const month = await c.query<{ month: number; why: string }>(
+		`WITH sp AS (
+		   SELECT extract(month FROM r.observed_on)::int AS month, COUNT(*) AS n
+		     FROM external_stage_records r
+		     JOIN external_stage_taxa t ON t.load_id = r.load_id AND t.upstream_taxon_id = r.upstream_taxon_id
+		                               AND t.canonical_name = r.canonical_name AND t.rank <> 'OTHER'
+		    WHERE r.load_id = $1 AND r.observed_on BETWEEN $2::date AND $3::date
+		    GROUP BY 1),
+		 mu AS (
+		   SELECT month, SUM(reports - unkeyed) AS k FROM external_stage_totals
+		    WHERE load_id = $1 AND place_key <> region_code GROUP BY month)
+		 SELECT t.month, CASE WHEN t.reports - t.unkeyed > COALESCE(sp.n, 0) THEN 'records' ELSE 'municipal' END AS why
+		   FROM external_stage_totals t
+		   LEFT JOIN sp ON sp.month = t.month
+		   LEFT JOIN mu ON mu.month = t.month
+		  WHERE t.load_id = $1 AND t.place_key = t.region_code
+		    AND (t.reports - t.unkeyed > COALESCE(sp.n, 0) OR COALESCE(mu.k, 0) > t.reports - t.unkeyed)
+		  LIMIT 1`,
+		args
+	);
+	if (month.rows[0]) {
+		throw new IngestError(
+			422,
+			'records_required',
+			month.rows[0].why === 'records'
+				? `Month ${month.rows[0].month}: the county total counts more species reports than its records.`
+				: `Month ${month.rows[0].month}: the municipal totals count more reports than the county's.`
+		);
 	}
 }
 
@@ -733,7 +819,6 @@ async function checkObserverPolicy(c: Db, load: LoadRow & { storeObservers: bool
 	if (load.storeObservers) return;
 	const r = await c.query<{ named: boolean }>(
 		`SELECT EXISTS (SELECT 1 FROM external_stage_observers WHERE load_id = $1)
-		     OR EXISTS (SELECT 1 FROM external_stage_recent WHERE load_id = $1 AND observer IS NOT NULL)
 		     OR EXISTS (SELECT 1 FROM external_stage_records WHERE load_id = $1 AND cardinality(observers) > 0)
 		     OR EXISTS (SELECT 1 FROM external_stage_records
 		                 WHERE load_id = $1 AND photos IS NOT NULL AND jsonb_path_exists(photos, '$[*] ? (@.by != null)')) AS named`,
@@ -753,7 +838,6 @@ async function checkTaxonNames(c: Db, loadId: string): Promise<void> {
 	const r = await c.query<{ upstream_taxon_id: string }>(
 		`SELECT upstream_taxon_id FROM (
 		   SELECT upstream_taxon_id, canonical_name FROM external_stage_taxon_month WHERE load_id = $1
-		   UNION SELECT upstream_taxon_id, canonical_name FROM external_stage_recent WHERE load_id = $1
 		   UNION SELECT upstream_taxon_id, canonical_name FROM external_stage_taxa WHERE load_id = $1 AND rank <> 'OTHER'
 		 ) x GROUP BY upstream_taxon_id HAVING COUNT(DISTINCT canonical_name) > 1 LIMIT 1`,
 		[loadId]
@@ -790,7 +874,7 @@ async function publish(c: Db, load: LoadRow): Promise<void> {
 	}
 	await upsertTaxa(c, load);
 	// Records go in after the taxa they reference.
-	for (const kind of ['places', 'totals', 'taxon_month', 'localities', 'recent', 'observers', 'records'] as const) {
+	for (const kind of ['places', 'totals', 'taxon_month', 'localities', 'observers', 'records'] as const) {
 		const spec = STAGE[kind];
 		const cols = spec.fields.join(', ');
 		await c.query(
@@ -805,6 +889,8 @@ async function publish(c: Db, load: LoadRow): Promise<void> {
 export interface FinishOptions {
 	/** Test seam only (never reachable over HTTP): throw after the swap, before commit. */
 	failAfterSwapForTest?: boolean;
+	/** Test seam only: the finish time the coverage check uses, in place of the transaction's now(). */
+	finishNowForTest?: Date;
 }
 
 export async function finishLoad(
@@ -845,6 +931,7 @@ export async function finishLoad(
 		await checkObserverPolicy(c, load);
 		await checkTaxonNames(c, load.id);
 		const gaps = await checkTotals(c, load.id);
+		await checkRecordsCover(c, load.id, manifest, opts.finishNowForTest);
 
 		await publish(c, load);
 		const fresh = await c.query<{ upstream_taxon_id: string; canonical_name: string; reports: string }>(
@@ -899,7 +986,8 @@ export async function finishLoad(
 			`UPDATE external_loads
 			    SET status = 'done', result = $2::jsonb, window_start = $3, window_end = $4, retrieved_at = $5,
 			        filter_fingerprint = $6, source_snapshot = $7::jsonb, lease_expires_at = NULL,
-			        claim_idempotency_key = NULL, error = NULL, finished_at = now(), updated_at = now()
+			        claim_idempotency_key = NULL, error = NULL, finished_at = now(), updated_at = now(),
+			        pins_checked = true
 			  WHERE id = $1`,
 			[
 				load.id,

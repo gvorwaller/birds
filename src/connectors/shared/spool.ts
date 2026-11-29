@@ -7,12 +7,23 @@
  * between months, so `reset()` empties the file for each read. Once the read
  * is whole, `chunks()` streams the file back as contract chunks.
  */
-import { closeSync, mkdtempSync, openSync, rmSync, writeSync, createReadStream } from 'node:fs';
+import { closeSync, openSync, writeSync, createReadStream } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { MAX_ROWS_PER_CHUNK, rowsDigest, type RecordRow } from '$server/external-sources/contract';
 import type { Chunk } from './payload';
+import { SpoolIntegrityError, closeAndRemove, detachAndClose, ioErrorName, openTempFile, writeAll } from './spool-io';
+
+/** Injectable I/O, for the failure tests only. */
+export interface SpoolIo {
+	open: (path: string) => number;
+	write: typeof writeSync;
+	close: typeof closeSync;
+	/** Removes the spool's folder (default: rmSync, recursive). */
+	remove?: (dir: string) => void;
+}
+
+const REAL_IO: SpoolIo = { open: (path) => openSync(path, 'w', 0o600), write: writeSync, close: closeSync };
 
 /** Lines are written in blocks of about this size. */
 const FLUSH_BYTES = 1024 * 1024;
@@ -20,22 +31,31 @@ const FLUSH_BYTES = 1024 * 1024;
 export class RecordSpool {
 	private readonly dir: string;
 	private readonly file: string;
-	private fd: number | null = null;
+	fd: number | null = null;
 	private pending: string[] = [];
 	private pendingBytes = 0;
 	rows = 0;
 	bytes = 0;
 
-	constructor(parent = tmpdir()) {
-		this.dir = mkdtempSync(join(parent, 'birds-records-'));
-		this.file = join(this.dir, 'records.jsonl');
-		this.reset();
+	constructor(
+		parent = tmpdir(),
+		private readonly io: SpoolIo = REAL_IO
+	) {
+		// td-bb214e: a failed open removes the directory it was made in.
+		const t = openTempFile(parent, 'birds-records-', 'records.jsonl', io.open);
+		this.dir = t.dir;
+		this.file = t.file;
+		this.fd = t.fd;
 	}
 
 	/** Start again with an empty file (a new read of the county). */
 	reset(): void {
-		if (this.fd !== null) closeSync(this.fd);
-		this.fd = openSync(this.file, 'w', 0o600);
+		try {
+			detachAndClose(this, this.io.close);
+			this.fd = this.io.open(this.file);
+		} catch (err) {
+			throw err instanceof SpoolIntegrityError ? err : new SpoolIntegrityError(`reopen failed (${ioErrorName(err)})`);
+		}
 		this.pending = [];
 		this.pendingBytes = 0;
 		this.rows = 0;
@@ -43,7 +63,7 @@ export class RecordSpool {
 	}
 
 	write(row: RecordRow): void {
-		if (this.fd === null) throw new Error('The record spool is closed');
+		if (this.fd === null) throw new SpoolIntegrityError('the spool is closed');
 		const line = `${JSON.stringify(row)}\n`;
 		this.pending.push(line);
 		this.pendingBytes += Buffer.byteLength(line);
@@ -53,7 +73,7 @@ export class RecordSpool {
 
 	private flush(): void {
 		if (this.fd === null || this.pending.length === 0) return;
-		writeSync(this.fd, this.pending.join(''));
+		writeAll(this.fd, this.pending.join(''), this.io.write);
 		this.bytes += this.pendingBytes;
 		this.pending = [];
 		this.pendingBytes = 0;
@@ -65,8 +85,11 @@ export class RecordSpool {
 	 */
 	async *chunks(targetBytes: number): AsyncGenerator<Chunk> {
 		this.flush();
-		if (this.fd !== null) closeSync(this.fd);
-		this.fd = null;
+		try {
+			detachAndClose(this, this.io.close);
+		} catch (err) {
+			throw new SpoolIntegrityError(`close failed (${ioErrorName(err)})`);
+		}
 		const input = createReadStream(this.file, { encoding: 'utf8' });
 		const lines = createInterface({ input, crlfDelay: Infinity });
 		let current: unknown[] = [];
@@ -83,10 +106,19 @@ export class RecordSpool {
 				if (line === '') continue;
 				const bytes = Buffer.byteLength(line) + 1;
 				if (current.length > 0 && (size + bytes > targetBytes || current.length >= MAX_ROWS_PER_CHUNK)) yield make();
-				current.push(JSON.parse(line));
+				let row: unknown;
+				try {
+					row = JSON.parse(line);
+				} catch {
+					// A cut-off last line, or a damaged one: never the line itself.
+					throw new SpoolIntegrityError('a record line could not be read back');
+				}
+				current.push(row);
 				size += bytes;
 			}
 			if (current.length > 0) yield make();
+		} catch (err) {
+			throw err instanceof SpoolIntegrityError ? err : new SpoolIntegrityError(`read back failed (${ioErrorName(err)})`);
 		} finally {
 			// A send that fails mid-file leaves this generator early. Node 22 and
 			// 24 already release the file when readline's loop is left (probe on
@@ -97,10 +129,11 @@ export class RecordSpool {
 		}
 	}
 
-	/** Remove the file and its folder; safe to call more than once. */
+	/**
+	 * Remove the file and its folder; safe to call more than once. The fd is
+	 * detached before closing and removal is always attempted (td-bb214e).
+	 */
 	close(): void {
-		if (this.fd !== null) closeSync(this.fd);
-		this.fd = null;
-		rmSync(this.dir, { recursive: true, force: true });
+		closeAndRemove(this, this.dir, this.io.close, this.io.remove);
 	}
 }

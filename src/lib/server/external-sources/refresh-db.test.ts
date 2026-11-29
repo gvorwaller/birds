@@ -177,8 +177,50 @@ function dataset(region: string, extra: { id: string; name: string }[]) {
 		...extra.map((x) => ({ place_key: region, month: 6, upstream_taxon_id: x.id, canonical_name: x.name, raw_name: x.name, rank: 'SPECIES', reports: 1 }))
 	];
 	const totals = MONTHS.map((month) => ({ place_key: region, month, reports: month === 6 ? 10 + extra.length : 0, unkeyed: 0 }));
-	return { places, totals, taxon_month: taxa };
+	// td-bb214e: every counted report arrives as its record too (finish checks it).
+	const june = juneInWindow();
+	const taxaRows = taxa.map((t) => ({ upstream_taxon_id: t.upstream_taxon_id, canonical_name: t.canonical_name, raw_name: t.raw_name, rank: t.rank, local_name: null, red_list: null, red_list_url: null }));
+	let n = 0;
+	const records = taxa.flatMap((t) =>
+		Array.from({ length: t.reports }, () => ({
+			upstream_record_id: `rr${++n}-${region}-${RUN}`,
+			place_key: region,
+			upstream_taxon_id: t.upstream_taxon_id,
+			canonical_name: t.canonical_name,
+			observed_on: june,
+			count: 1,
+			locality: null,
+			lat: null,
+			lon: null,
+			uncertainty_m: null,
+			observers: [],
+			behaviour: [],
+			activity: null,
+			validation: null,
+			notes: null,
+			sex: null,
+			photos: null,
+			dataset: null,
+			record_url: null,
+			upstream_modified_at: null
+		}))
+	);
+	return { places, totals, taxon_month: taxa, taxa: taxaRows, records };
 }
+
+/** A June day inside the rolling window. */
+function juneInWindow(): string {
+	let y = Number(WINDOW_END.slice(0, 4));
+	while (`${y}-06-15` > WINDOW_END) y--;
+	return `${y}-06-15`;
+}
+
+/** td-bb214e: a `through` that the finish accepts (after window_end, no later than today). */
+const throughDay = () => {
+	const d = new Date(`${WINDOW_END}T00:00:00Z`);
+	d.setUTCDate(d.getUTCDate() + 1);
+	return d.toISOString().slice(0, 10);
+};
 
 /** Claim (the load must already be queued), send and finish. */
 async function publish(region: string, extra: { id: string; name: string }[]): Promise<Lease> {
@@ -196,7 +238,7 @@ async function publish(region: string, extra: { id: string; name: string }[]): P
 		window_start: WINDOW_START,
 		window_end: WINDOW_END,
 		retrieved_at: new Date().toISOString(),
-		source_snapshot: { through: WINDOW_END },
+		source_snapshot: { through: throughDay() },
 		filter_fingerprint: 'd'.repeat(64),
 		chunks: sent,
 		counts,
@@ -291,7 +333,7 @@ describe('new unmatched taxa at finish', () => {
 			window_start: WINDOW_START,
 			window_end: WINDOW_END,
 			retrieved_at: new Date().toISOString(),
-			source_snapshot: { through: WINDOW_END },
+			source_snapshot: { through: throughDay() },
 			filter_fingerprint: 'd'.repeat(64),
 			chunks: sent,
 			counts,

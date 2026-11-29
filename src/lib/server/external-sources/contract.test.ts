@@ -33,7 +33,9 @@ function err(fn: () => unknown): ContractError {
 	throw new Error('expected a ContractError');
 }
 
-const recent = (over: Record<string, unknown> = {}) => ({
+// td-bb214e: 'recent' is no longer a chunk kind; the shared date, point and
+// URL validation it exercised is checked on records rows instead.
+const rec = (over: Record<string, unknown> = {}) => ({
 	upstream_record_id: '4011',
 	place_key: 'NO-18:Nesna',
 	upstream_taxon_id: '2490266',
@@ -44,9 +46,16 @@ const recent = (over: Record<string, unknown> = {}) => ({
 	lat: 66.2,
 	lon: 13.0,
 	uncertainty_m: 100,
-	generalized: false,
+	observers: [],
+	behaviour: [],
+	activity: null,
+	validation: null,
+	notes: null,
+	sex: null,
+	photos: null,
+	dataset: null,
 	record_url: 'https://www.artsobservasjoner.no/Sighting/41803040',
-	observer: null,
+	upstream_modified_at: null,
 	...over
 });
 
@@ -68,7 +77,9 @@ describe('rows', () => {
 			validateRow('taxon_month', { place_key: 'NO-18', month: 1, upstream_taxon_id: '2490266', canonical_name: 'Erithacus rubecula', raw_name: 'Erithacus rubecula (Linnaeus, 1758)', rank: 'SPECIES', reports: 3 }, 0, ctx).reports
 		).toBe(3);
 		expect(validateRow('localities', { place_key: 'NO-18:Nesna', rank: 1, locality: 'Skogsøy', reports: 4306, lat: null, lon: null, uncertainty_m: null, placement: 'text' }, 0, ctx).placement).toBe('text');
-		expect(validateRow('recent', recent(), 0, ctx).observer).toBeNull();
+		expect(validateRow('records', rec(), 0, ctx).observers).toEqual([]);
+		// td-bb214e: the old 14-day kind is gone.
+		expect(() => validateRow('recent' as never, rec(), 0, ctx)).toThrow();
 		expect(validateRow('diagnostics', { code: 'unplaced_records', detail: 'Norskekysten hav', count: 1517 }, 0, ctx).count).toBe(1517);
 	});
 
@@ -100,21 +111,21 @@ describe('rows', () => {
 	it('needs lat and lon together, and coordinates for a pin', () => {
 		expect(() => validateRow('places', { place_key: 'NO-18', name: 'Nordland', level: 'region', parent_key: null, lat: 66, lon: null, upstream_place_id: null }, 0, ctx)).toThrow(/both/);
 		expect(() => validateRow('localities', { place_key: 'NO-18', rank: 1, locality: 'X', reports: 1, lat: null, lon: null, uncertainty_m: null, placement: 'pin' }, 0, ctx)).toThrow(/pin needs/);
-		expect(() => validateRow('recent', recent({ lat: 91 }), 0, ctx)).toThrow(ContractError);
-		expect(() => validateRow('recent', recent({ lat: Number.NaN }), 0, ctx)).toThrow(ContractError);
+		expect(() => validateRow('records', rec({ lat: 91 }), 0, ctx)).toThrow(ContractError);
+		expect(() => validateRow('records', rec({ lat: Number.NaN }), 0, ctx)).toThrow(ContractError);
 	});
 
 	it('accepts only species-rank taxa, real dates and https record links', () => {
 		expect(() => validateRow('taxon_month', { place_key: 'NO-18', month: 1, upstream_taxon_id: '1', canonical_name: 'Larus', raw_name: 'Larus', rank: 'GENUS', reports: 3 }, 0, ctx)).toThrow(/SPECIES/);
-		expect(() => validateRow('recent', recent({ observed_on: '2026-02-30' }), 0, ctx)).toThrow(/calendar date/);
-		expect(() => validateRow('recent', recent({ observed_on: '0000-01-01' }), 0, ctx)).toThrow(/year must be/);
-		expect(() => validateRow('recent', recent({ observed_on: '1899-12-31' }), 0, ctx)).toThrow(/year must be/);
-		expect(validateRow('recent', recent({ observed_on: '1900-01-01' }), 0, ctx).observed_on).toBe('1900-01-01');
+		expect(() => validateRow('records', rec({ observed_on: '2026-02-30' }), 0, ctx)).toThrow(/calendar date/);
+		expect(() => validateRow('records', rec({ observed_on: '0000-01-01' }), 0, ctx)).toThrow(/year must be/);
+		expect(() => validateRow('records', rec({ observed_on: '1899-12-31' }), 0, ctx)).toThrow(/year must be/);
+		expect(validateRow('records', rec({ observed_on: '1900-01-01' }), 0, ctx).observed_on).toBe('1900-01-01');
 		const nextYear = new Date().getUTCFullYear() + 1;
-		expect(validateRow('recent', recent({ observed_on: `${nextYear}-12-31` }), 0, ctx).observed_on).toBe(`${nextYear}-12-31`);
-		expect(() => validateRow('recent', recent({ observed_on: `${nextYear + 1}-01-01` }), 0, ctx)).toThrow(/year must be/);
-		expect(() => validateRow('recent', recent({ record_url: 'http://example.org/x' }), 0, ctx)).toThrow(/https/);
-		expect(() => validateRow('recent', recent({ locality: 'a\nb' }), 0, ctx)).toThrow(ContractError);
+		expect(validateRow('records', rec({ observed_on: `${nextYear}-12-31` }), 0, ctx).observed_on).toBe(`${nextYear}-12-31`);
+		expect(() => validateRow('records', rec({ observed_on: `${nextYear + 1}-01-01` }), 0, ctx)).toThrow(/year must be/);
+		expect(() => validateRow('records', rec({ record_url: 'http://example.org/x' }), 0, ctx)).toThrow(/https/);
+		expect(() => validateRow('records', rec({ locality: 'a\nb' }), 0, ctx)).toThrow(ContractError);
 	});
 
 	it('accepts subspecies-rank taxa (Phase 2 rev B)', () => {
@@ -138,9 +149,9 @@ describe('rows', () => {
 	});
 
 	it('refuses an observer name unless the source stores observers', () => {
-		const e = err(() => validateRow('recent', recent({ observer: 'Kari Nordmann' }), 0, ctx));
+		const e = err(() => validateRow('records', rec({ observers: ['Kari Nordmann'] }), 0, ctx));
 		expect(e.code).toBe('observer');
-		expect(validateRow('recent', recent({ observer: 'Kari Nordmann' }), 0, { ...ctx, storeObservers: true }).observer).toBe('Kari Nordmann');
+		expect(validateRow('records', rec({ observers: ['Kari Nordmann'] }), 0, { ...ctx, storeObservers: true }).observers).toEqual(['Kari Nordmann']);
 	});
 });
 
@@ -300,12 +311,22 @@ describe('manifest', () => {
 		expect(() => parseManifest({ ...base, places: ['NO-18:Nesna'] }, opts)).toThrow(/must include the region/);
 		expect(() => parseManifest({ ...base, chunks: [...base.chunks, base.chunks[0]] }, opts)).toThrow(/listed twice/);
 	});
+	it("refuses the old 14-day 'recent' kind in chunks and counts (td-bb214e)", () => {
+		expect(() => parseManifest({ ...base, chunks: [...base.chunks, { chunk_id: 'r1', kind: 'recent', rows: 1, sha256: 'b'.repeat(64) }] }, opts)).toThrow(/unknown kind/);
+		expect(() => parseManifest({ ...base, counts: { places: 1, recent: 0 } }, opts)).toThrow(/unknown kind "recent"/);
+	});
 	it('rejects a retrieval time in the future and odd snapshot values', () => {
 		expect(() => parseManifest({ ...base, retrieved_at: '2026-10-23T00:00:00Z' }, opts)).toThrow(/future/);
 		expect(() => parseManifest({ ...base, source_snapshot: { nested: { a: 1 } } }, opts)).toThrow(/short text/);
 	});
 	it('accepts a real "through" day and refuses an impossible one (td-9fe839)', () => {
 		expect(() => parseManifest({ ...base, source_snapshot: { through: '2026-10-11' } }, opts)).not.toThrow();
+		// td-bb214e: after the window, and no later than the UTC day of retrieval.
+		expect(() => parseManifest({ ...base, source_snapshot: { through: '2026-09-30' } }, opts)).toThrow(/after window_end/);
+		expect(() => parseManifest({ ...base, source_snapshot: { through: '2026-08-15' } }, opts)).toThrow(/after window_end/);
+		expect(() => parseManifest({ ...base, source_snapshot: { through: '2026-10-22' } }, opts)).not.toThrow();
+		expect(() => parseManifest({ ...base, source_snapshot: { through: '2026-10-23' } }, opts)).toThrow(/UTC day of retrieved_at/);
+		expect(() => parseManifest({ ...base, source_snapshot: { through: '2027-03-01' } }, opts)).toThrow(/UTC day of retrieved_at/);
 		expect(() => parseManifest({ ...base, source_snapshot: { through: '2026-02-31' } }, opts)).toThrow(/calendar date/);
 		expect(() => parseManifest({ ...base, source_snapshot: { through: 'yesterday' } }, opts)).toThrow(/YYYY-MM-DD/);
 	});

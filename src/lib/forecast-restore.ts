@@ -13,6 +13,8 @@
  *   the restored params.
  */
 
+import { normalizeLatestParam } from './time-windows';
+
 export const IDENTITY_KEYS = ['place', 'lat', 'loc', 'species', 'q', 'country', 'region', 'county', 'chooseLocation'] as const;
 
 /** Saved-side identity needs a VALUE (an empty saved place restores nothing). */
@@ -29,7 +31,11 @@ export type RestoreDecision = { restore: false } | { restore: true; target: stri
  * Decide whether a just-arrived-at URL (query string, no leading "?") should
  * be replaced by the saved search, and compute the merged target params.
  */
-export function restoreDecision(currentSearch: string, saved: string | null): RestoreDecision {
+export function restoreDecision(
+	currentSearch: string,
+	saved: string | null,
+	mode?: 'area' | 'species'
+): RestoreDecision {
 	const current = new URLSearchParams(currentSearch);
 	if (IDENTITY_KEYS.some((k) => current.has(k))) return { restore: false };
 	const ssp = new URLSearchParams(saved ?? '');
@@ -37,6 +43,16 @@ export function restoreDecision(currentSearch: string, saved: string | null): Re
 	for (const k of ['month', 'dist']) {
 		const cur = current.get(k);
 		if (cur) ssp.set(k, cur);
+	}
+	// td-bb214e: `latest` is the species card's Latest window. For Species an
+	// explicit live value wins over the saved one (an explicit default or bad
+	// value deletes it); the final target is normalized either way. Area never
+	// gains or keeps it, even when a saved Area search holds one.
+	if (mode === 'species') {
+		if (current.has('latest')) ssp.set('latest', current.get('latest') ?? '');
+		normalizeLatestParam(ssp);
+	} else if (mode === 'area') {
+		ssp.delete('latest');
 	}
 	return { restore: true, target: ssp.toString() };
 }

@@ -79,9 +79,6 @@ export const REGION_NAMES: Readonly<Record<string, string>> = {
 };
 
 export {
-	RECENT_DAYS,
-	RECENT_KEEP_DAYS,
-	MAX_RECENT_ROWS,
 	LOCALITIES_PER_PLACE,
 	PIN_RADIUS_M,
 	PIN_SHARE,

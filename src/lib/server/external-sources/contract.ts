@@ -30,7 +30,13 @@ export const MAX_LOAD_ROWS = 1_000_000;
 export const MAX_LOAD_BYTES = 1024 * 1024 * 1024;
 const INT4_MAX = 2_147_483_647;
 
-export const CHUNK_KINDS = ['places', 'totals', 'taxon_month', 'localities', 'recent', 'diagnostics', 'observers', 'taxa', 'records'] as const;
+/**
+ * td-bb214e: 'recent' (the old 14-day latest-reports copy) is no longer a
+ * kind. A chunk of it gets the unknown-kind 422, and a manifest listing one
+ * or carrying `counts.recent` is invalid. Latest reports reads every record.
+ * external_load_chunks' CHECK still allows the stored value for old receipts.
+ */
+export const CHUNK_KINDS = ['places', 'totals', 'taxon_month', 'localities', 'diagnostics', 'observers', 'taxa', 'records'] as const;
 export type ChunkKind = (typeof CHUNK_KINDS)[number];
 
 export interface PlaceRow {
@@ -68,21 +74,6 @@ export interface LocalityRow {
 	lon: number | null;
 	uncertainty_m: number | null;
 	placement: 'pin' | 'text';
-}
-export interface RecentRow {
-	upstream_record_id: string;
-	place_key: string;
-	upstream_taxon_id: string;
-	canonical_name: string;
-	observed_on: string;
-	count: number | null;
-	locality: string;
-	lat: number | null;
-	lon: number | null;
-	uncertainty_m: number | null;
-	generalized: boolean;
-	record_url: string;
-	observer: string | null;
 }
 export interface DiagnosticRow {
 	code: string;
@@ -151,7 +142,6 @@ export type RowsByKind = {
 	totals: TotalsRow;
 	taxon_month: TaxonMonthRow;
 	localities: LocalityRow;
-	recent: RecentRow;
 	diagnostics: DiagnosticRow;
 	observers: ObserverRow;
 	taxa: TaxonRow;
@@ -351,21 +341,6 @@ const KEYS: Record<ChunkKind, readonly string[]> = {
 	totals: ['place_key', 'month', 'reports', 'unkeyed'],
 	taxon_month: ['place_key', 'month', 'upstream_taxon_id', 'canonical_name', 'raw_name', 'rank', 'reports'],
 	localities: ['place_key', 'rank', 'locality', 'reports', 'lat', 'lon', 'uncertainty_m', 'placement'],
-	recent: [
-		'upstream_record_id',
-		'place_key',
-		'upstream_taxon_id',
-		'canonical_name',
-		'observed_on',
-		'count',
-		'locality',
-		'lat',
-		'lon',
-		'uncertainty_m',
-		'generalized',
-		'record_url',
-		'observer'
-	],
 	diagnostics: ['code', 'detail', 'count'],
 	observers: ['place_key', 'rank', 'observer', 'days', 'species', 'localities', 'reports'],
 	taxa: ['upstream_taxon_id', 'canonical_name', 'raw_name', 'rank', 'local_name', 'red_list', 'red_list_url'],
@@ -469,32 +444,6 @@ export function validateRow<K extends ChunkKind>(kind: K, raw: unknown, i: numbe
 				...c,
 				uncertainty_m: uncertainty(raw.uncertainty_m, `${where}.uncertainty_m`),
 				placement
-			};
-			return row as RowsByKind[K];
-		}
-		case 'recent': {
-			if (typeof raw.generalized !== 'boolean') throw new ContractError(`${where}.generalized: expected true or false`);
-			const url = text(raw.record_url, `${where}.record_url`, 500);
-			if (!/^https:\/\/[^\s]+$/.test(url)) throw new ContractError(`${where}.record_url: expected an https link`);
-			if (raw.observer !== null) {
-				if (!ctx.storeObservers) {
-					throw new ContractError(`${where}.observer: this source does not store observer names`, 'observer');
-				}
-				text(raw.observer, `${where}.observer`, 200);
-			}
-			const row: RecentRow = {
-				upstream_record_id: upstreamId(raw.upstream_record_id, `${where}.upstream_record_id`),
-				place_key: placeKey(raw.place_key, `${where}.place_key`, ctx.region),
-				upstream_taxon_id: upstreamId(raw.upstream_taxon_id, `${where}.upstream_taxon_id`),
-				canonical_name: text(raw.canonical_name, `${where}.canonical_name`, 200),
-				observed_on: isoDate(raw.observed_on, `${where}.observed_on`),
-				count: raw.count === null ? null : count(raw.count, `${where}.count`),
-				locality: text(raw.locality, `${where}.locality`, 300),
-				...coords(raw, where),
-				uncertainty_m: uncertainty(raw.uncertainty_m, `${where}.uncertainty_m`),
-				generalized: raw.generalized,
-				record_url: url,
-				observer: raw.observer as string | null
 			};
 			return row as RowsByKind[K];
 		}
@@ -694,8 +643,6 @@ export function rowIdentity(kind: ChunkKind, row: RowsByKind[ChunkKind]): string
 			return `${r.place_key}\u0000${r.upstream_taxon_id}\u0000${r.month}`;
 		case 'localities':
 			return `${r.place_key}\u0000${r.rank}`;
-		case 'recent':
-			return String(r.upstream_record_id);
 		case 'diagnostics':
 			return `${r.code}\u0000${r.detail}`;
 		case 'observers':
@@ -791,7 +738,15 @@ export function parseManifest(
 		if (!ok) throw new ContractError(`manifest.source_snapshot.${k}: expected short text, a number or null`);
 	}
 	// td-9fe839: `through` is shown as "reports through {date}", so it must be a real day.
-	if (v.source_snapshot.through != null) isoDate(v.source_snapshot.through, 'manifest.source_snapshot.through');
+	// td-bb214e: and it must lie after the window and no later than the UTC
+	// day of retrieval (finish checks the finish day too; external-coverage.ts).
+	if (v.source_snapshot.through != null) {
+		const through = isoDate(v.source_snapshot.through, 'manifest.source_snapshot.through');
+		if (!(windowEnd < through)) throw new ContractError('manifest.source_snapshot.through: must be after window_end (anchor)');
+		if (through > retrieved.toISOString().slice(0, 10)) {
+			throw new ContractError('manifest.source_snapshot.through: must not be after the UTC day of retrieved_at (anchor)');
+		}
+	}
 
 	if (typeof v.filter_fingerprint !== 'string' || !HEX64.test(v.filter_fingerprint)) {
 		throw new ContractError('manifest.filter_fingerprint: expected 64 hex digits');

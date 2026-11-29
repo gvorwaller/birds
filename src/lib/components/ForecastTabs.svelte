@@ -3,6 +3,7 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { hasIdentityParam, restoreDecision } from '$lib/forecast-restore';
+	import { normalizeLatestParam } from '$lib/time-windows';
 
 	/**
 	 * The two forecast modes presented as one workspace (UX doc #2): tabs named
@@ -103,7 +104,7 @@
 		try {
 			// Decide from the CURRENT url, never a stale prop snapshot.
 			const search = page.url.search.replace(/^\?/, '');
-			const d = restoreDecision(search, localStorage.getItem(KEY(mode)));
+			const d = restoreDecision(search, localStorage.getItem(KEY(mode)), mode);
 			if (!d.restore) return;
 			// Same-tick goto inside afterNavigate is flaky (GROK) — defer.
 			queueMicrotask(() => attemptRestore(d.target, false));
@@ -117,6 +118,10 @@
 	function searchHref(target: 'area' | 'species'): string {
 		const sp = new URLSearchParams(target === mode ? params : remembered[target]);
 		if (month != null) sp.set('month', String(month));
+		// td-bb214e: the species card's Latest window belongs to Species only,
+		// written as parsed; an Area link never carries it.
+		if (target === 'area') sp.delete('latest');
+		else normalizeLatestParam(sp);
 		const qs = sp.toString();
 		return qs ? `${ROUTES[target]}?${qs}` : ROUTES[target];
 	}

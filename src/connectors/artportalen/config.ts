@@ -83,13 +83,6 @@ export const REGION_NAMES: Readonly<Record<string, string>> = {
 	'SE-BD': 'Norrbottens län'
 };
 
-/**
- * Recent candidates are kept only within the latest RECENT_DAYS (14) of the
- * newest report seen so far: no older one can be in the final list (shared
- * aggregate, recentKeepDays). Norway keeps 60.
- */
-export const RECENT_KEEP_DAYS_SE = 14;
-
 /** Names sort in Swedish order (å, ä, ö last). */
 export const LOCALE = 'sv';
 

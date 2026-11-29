@@ -3,12 +3,6 @@
  * unchanged): what a county payload keeps, and the ingest contract timings.
  */
 
-/** Recent reports: the last 14 days that have data (Phase 0 finding 8). */
-export const RECENT_DAYS = 14;
-/** Records this far back from the newest date are kept as recent candidates. */
-export const RECENT_KEEP_DAYS = 60;
-export const MAX_RECENT_ROWS = 20_000;
-
 /** Top localities kept per municipality, ranked by reports then name. */
 export const LOCALITIES_PER_PLACE = 25;
 /** Phase 0 finding 6: a locality gets a pin only under this rule. */

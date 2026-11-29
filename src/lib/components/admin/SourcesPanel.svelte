@@ -15,6 +15,7 @@
 	import type { AdminSource, AdminLoad } from '$server/external-sources/admin';
 	import AdminBadge from './AdminBadge.svelte';
 	import { findTaxa } from '$lib/taxon-find';
+	import { loadReportCountText } from '$lib/external-reports';
 	import { REFRESH_DAYS_OPTIONS, refreshLabel } from '$lib/external-refresh-policy';
 	import { CONNECTOR_STATE_LABEL, CONNECTOR_STATE_TONE } from '$lib/connector-health-policy';
 
@@ -508,9 +509,9 @@
 								{#if l.result}
 									<p>
 										{monthYear(l.result.window.start)} – {monthYear(l.result.window.end)} · {n(l.result.places)} places
-										· {n(l.result.species)} species · {n(l.result.counts.taxon_month ?? 0)} taxon rows · {n(
-											l.result.counts.recent ?? 0
-										)} recent reports{#if l.result.counts.observers}
+										· {n(l.result.species)} species · {n(l.result.counts.taxon_month ?? 0)} taxon rows · {loadReportCountText(
+											l.result.counts
+										)}{#if l.result.counts.observers}
 											· {n(l.result.counts.observers)} observer rows{/if}
 									</p>
 									{#if l.result.unmatched_taxa > 0}

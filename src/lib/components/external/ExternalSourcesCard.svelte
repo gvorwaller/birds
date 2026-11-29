@@ -136,8 +136,8 @@
 										{#if r.published}
 											<span class="facts">
 												{reportsText(r.published.reports)} · {r.published.species} species ·
-												{windowLabel(r.published.windowStart, r.published.windowEnd)} · loaded
-												{loadedOn(r.published.finishedAt)}
+												{windowLabel(r.published.windowStart, r.published.windowEnd)}{#if r.published.finishedAt}&nbsp;· loaded
+													{loadedOn(r.published.finishedAt)}{/if}
 											</span>
 										{/if}
 										{#if active}

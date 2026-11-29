@@ -5,6 +5,7 @@
  * minutes of paging and half a load of chunks.
  */
 import { createHash } from 'node:crypto';
+import { SpoolIntegrityError } from './spool-io';
 import {
 	CHUNK_KINDS,
 	MAX_ROWS_PER_CHUNK,
@@ -71,6 +72,14 @@ export function buildManifest(
 ): Manifest {
 	const counts: Partial<Record<ChunkKind, number>> = {};
 	for (const kind of CHUNK_KINDS) counts[kind] = chunks.filter((c) => c.kind === kind).reduce((a, c) => a + c.rows, 0);
+	// td-bb214e: the records read back from the spool must be exactly the
+	// records the aggregate sent to it. A short write that ended on a line
+	// boundary would otherwise publish a county missing its newest reports.
+	if (counts.records !== payload.stats.recordRows) {
+		throw new SpoolIntegrityError(
+			`${counts.records ?? 0} records were read back from the spool, but ${payload.stats.recordRows} were written`
+		);
+	}
 	return {
 		...m,
 		chunks: chunks.map(({ chunk_id, kind, rows, sha256 }) => ({ chunk_id, kind, rows, sha256 })),

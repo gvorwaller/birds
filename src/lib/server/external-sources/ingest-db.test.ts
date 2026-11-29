@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { loadTestEnv, requireTestDb } from '$server/testing/test-env';
 import { query, withTransaction } from '$lib/db';
 import { newConnectorToken, tokenHash } from './auth';
+import { addDaysIso } from '$lib/external-coverage';
 import { allowedWindowEnds, rowsDigest, windowStartFor, MAX_BODY_BYTES, MAX_FINISH_BODY_BYTES } from './contract';
 import { resetIngestRateForTest } from './http';
 import { finishLoad, publishedCounts, putChunk, queueExternalLoad, sweepExternalStaging } from './lifecycle';
@@ -54,6 +55,8 @@ const silence: unknown[] = [];
 // fixtures never age out at a month boundary.
 let WINDOW_END = '';
 let WINDOW_START = '';
+/** td-bb214e: a June day inside the rolling window, for the records that back June's counts. */
+let JUNE_DAY = '';
 
 const EBIRD_TABLES = ['species_frequency', 'species_month_freq', 'loc_month_samples', 'frequency_fetch'];
 let ebirdBefore: Record<string, number> = {};
@@ -97,6 +100,7 @@ beforeAll(async () => {
 	const dbNow = (await query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
 	WINDOW_END = allowedWindowEnds(dbNow)[0];
 	WINDOW_START = windowStartFor(WINDOW_END, 24);
+	JUNE_DAY = dayInWindow(6);
 	const sp = await query<{ species_code: string; sci_name: string }>(
 		`SELECT species_code, sci_name FROM taxonomy_cache
 		  WHERE category = 'species' AND sci_name IN ('Erithacus rubecula', 'Somateria mollissima', 'Pica pica')`
@@ -236,31 +240,121 @@ function dataset(region = REGION) {
 		{ place_key: sub, rank: 1, locality: 'Skogsøy, Nesna', reports: 4, lat: 66.2, lon: 13.0, uncertainty_m: 100, placement: 'pin' },
 		{ place_key: sub, rank: 2, locality: 'Vassdal, Nesna', reports: 1, lat: null, lon: null, uncertainty_m: null, placement: 'text' }
 	];
-	const recent = [
-		{ upstream_record_id: `r1-${RUN}`, place_key: sub, upstream_taxon_id: ROBIN_ID, canonical_name: 'Erithacus rubecula', observed_on: '2026-09-28', count: 1, locality: 'Skogsøy, Nesna', lat: 66.2, lon: 13.0, uncertainty_m: 100, generalized: false, record_url: 'https://www.artsobservasjoner.no/Sighting/1', observer: null },
-		{ upstream_record_id: `r2-${RUN}`, place_key: region, upstream_taxon_id: FAKE_ID, canonical_name: 'Nonexistus fakeus', observed_on: '2026-09-29', count: null, locality: 'Somewhere, Bodø', lat: null, lon: null, uncertainty_m: null, generalized: true, record_url: 'https://www.artsobservasjoner.no/Sighting/2', observer: null }
-	];
 	const diagnostics = [{ code: 'unplaced_records', detail: 'Norskekysten hav N', count: 3 }];
-	return { places, taxa, totals, localities, recent, diagnostics };
+	return { places, taxa, totals, localities, diagnostics };
+}
+
+/** The latest day-15 of `month` inside the window (default: the suite's rolling one). */
+function dayInWindow(month: number, win = { start: WINDOW_START, end: WINDOW_END }): string {
+	let y = Number(win.end.slice(0, 4));
+	for (;;) {
+		const d = `${y}-${String(month).padStart(2, '0')}-15`;
+		if (d <= win.end && d >= win.start) return d;
+		if (d < win.start) throw new Error(`no ${month} in the window`);
+		y--;
+	}
+}
+
+type Data = ReturnType<typeof dataset>;
+
+/**
+ * td-bb214e: the records that back an aggregate-only dataset, as the
+ * connector would have sent them (recordsFor): one record per county taxon
+ * report, placed in a municipality while its cells allow, plus species-rank
+ * records for any county gap (reports − unkeyed above the cells), so the
+ * finish coverage checks pass. Records of an eider stand in for the gap.
+ */
+function derivedRecords(d: Data, region = REGION, win?: { start: string; end: string }): Record<string, unknown>[] {
+	const out: Record<string, unknown>[] = [];
+	let n = 0;
+	const rec = (pair: { upstream_taxon_id: string; canonical_name: string }, place: string, month: number) => ({
+		upstream_record_id: `dr${++n}-${RUN}`,
+		place_key: place,
+		upstream_taxon_id: pair.upstream_taxon_id,
+		canonical_name: pair.canonical_name,
+		observed_on: dayInWindow(month, win),
+		count: 1,
+		locality: null,
+		lat: null,
+		lon: null,
+		uncertainty_m: null,
+		observers: [],
+		behaviour: [],
+		activity: null,
+		validation: null,
+		notes: null,
+		sex: null,
+		photos: null,
+		dataset: null,
+		record_url: `https://www.artsobservasjoner.no/Sighting/${900000 + n}`,
+		upstream_modified_at: null
+	});
+	const keyed = new Map<number, number>();
+	for (const t of d.totals) if (t.place_key === region) keyed.set(t.month, t.reports - t.unkeyed);
+	const covered = new Map<number, number>();
+	for (const cell of d.taxa.filter((t) => t.place_key === region)) {
+		const munis = d.taxa.filter(
+			(t) => t.place_key !== region && t.upstream_taxon_id === cell.upstream_taxon_id && t.canonical_name === cell.canonical_name && t.month === cell.month
+		);
+		let left = cell.reports;
+		for (const m of munis) {
+			const k = Math.min(left, m.reports);
+			for (let i = 0; i < k; i++) out.push(rec(cell, m.place_key, cell.month));
+			left -= k;
+		}
+		for (let i = 0; i < left; i++) out.push(rec(cell, region, cell.month));
+		covered.set(cell.month, (covered.get(cell.month) ?? 0) + cell.reports);
+	}
+	for (const [month, k] of keyed) {
+		const gap = k - (covered.get(month) ?? 0);
+		for (let i = 0; i < gap; i++) out.push(rec({ upstream_taxon_id: EIDER_ID, canonical_name: 'Somateria mollissima' }, region, month));
+	}
+	return out;
+}
+
+/** One taxa row per pair the dataset's cells and records name. */
+function derivedTaxa(d: Data): Record<string, unknown>[] {
+	const seen = new Map<string, Record<string, unknown>>();
+	for (const t of d.taxa) {
+		const k = `${t.upstream_taxon_id}\u0000${t.canonical_name}`;
+		if (!seen.has(k)) seen.set(k, { upstream_taxon_id: t.upstream_taxon_id, canonical_name: t.canonical_name, raw_name: t.raw_name, rank: t.rank, local_name: null, red_list: null, red_list_url: null });
+	}
+	const eider = `${EIDER_ID}\u0000Somateria mollissima`;
+	if (!seen.has(eider)) seen.set(eider, { upstream_taxon_id: EIDER_ID, canonical_name: 'Somateria mollissima', raw_name: 'Somateria mollissima (Linnaeus, 1758)', rank: 'SPECIES', local_name: null, red_list: null, red_list_url: null });
+	return [...seen.values()];
 }
 
 type Sent = { chunk_id: string; kind: string; rows: number; sha256: string };
 
-async function sendAll(l: Lease, d = dataset(), order: (keyof ReturnType<typeof dataset>)[] = ['places', 'totals', 'taxa', 'localities', 'recent', 'diagnostics']): Promise<Sent[]> {
-	const kindOf: Record<string, string> = { places: 'places', totals: 'totals', taxa: 'taxon_month', localities: 'localities', recent: 'recent', diagnostics: 'diagnostics' };
+/**
+ * Sends the dataset's aggregate chunks, then (td-bb214e) the taxa and the
+ * records that back them. A test that sends its own `taxa-1` / `records-1`
+ * passes `false` for that kind, so one chunk id never carries two contents.
+ */
+async function sendAll(
+	l: Lease,
+	d = dataset(),
+	order: (keyof Data)[] = ['places', 'totals', 'taxa', 'localities', 'diagnostics'],
+	opts: { taxa?: false | unknown[]; records?: false | unknown[]; region?: string } = {}
+): Promise<Sent[]> {
+	const kindOf: Record<string, string> = { places: 'places', totals: 'totals', taxa: 'taxon_month', localities: 'localities', diagnostics: 'diagnostics' };
 	const sent: Sent[] = [];
-	for (const key of order) {
-		const rows = d[key] as unknown[];
-		const kind = kindOf[key];
+	const send = async (kind: string, rows: unknown[]) => {
 		const r = await chunk(l, `${kind}-1`, kind, rows);
 		expect(r.status, JSON.stringify(r.body)).toBe(200);
 		sent.push({ chunk_id: `${kind}-1`, kind, rows: rows.length, sha256: rowsDigest(rows) });
-	}
+	};
+	for (const key of order) await send(kindOf[key], d[key] as unknown[]);
+	const taxaRows = opts.taxa === undefined ? derivedTaxa(d) : opts.taxa;
+	if (taxaRows !== false && taxaRows.length > 0) await send('taxa', taxaRows);
+	const recordRows = opts.records === undefined ? derivedRecords(d, opts.region ?? d.places[0].place_key) : opts.records;
+	if (recordRows !== false && recordRows.length > 0) await send('records', recordRows);
 	return sent;
 }
 
 function manifest(sent: Sent[], over: Record<string, unknown> = {}, region = REGION) {
-	const counts: Record<string, number> = {};
+	// td-bb214e: the records count is always stated, 0 when none were sent.
+	const counts: Record<string, number> = { records: 0 };
 	for (const s of sent) counts[s.kind] = (counts[s.kind] ?? 0) + s.rows;
 	return {
 		window_start: WINDOW_START,
@@ -400,7 +494,7 @@ describe('hooks and HTTP surface', () => {
 });
 
 describe('lifecycle', () => {
-	it('publishes a complete load: places, totals, summed species, unmatched, localities, recent, gaps', async () => {
+	it('publishes a complete load: places, totals, summed species, unmatched, localities, records, gaps', async () => {
 		const { lease, result } = await publishOnce();
 		expect(result.places).toBe(2);
 		expect(result.species).toBe(2);
@@ -411,11 +505,11 @@ describe('lifecycle', () => {
 		expect(result.window).toEqual({ start: WINDOW_START, end: WINDOW_END });
 
 		const counts = await publishedCounts(SRC, REGION);
+		// td-bb214e: 18 records back June's county cells and 5 more its gap (25 − 2 unkeyed).
 		expect(counts).toEqual({
-			external_records: 0,
+			external_records: 23,
 			external_place_month_species: 3,
 			external_unmatched: 1,
-			external_recent_reports: 2,
 			external_top_localities: 2,
 			external_top_observers: 0,
 			external_taxon_month: 5,
@@ -428,11 +522,14 @@ describe('lifecycle', () => {
 			[SRC, REGION, eider]
 		);
 		expect(eiderRow.rows[0].reports).toBe(7);
-		const rec = await query<{ upstream_record_id: string; species_code: string | null }>(
-			`SELECT upstream_record_id, species_code FROM external_recent_reports WHERE source_id = $1 ORDER BY upstream_record_id`,
+		// Records join their species through the source-wide taxon row.
+		const rec = await query<{ species_code: string | null; n: string }>(
+			`SELECT t.species_code, COUNT(*) AS n FROM external_records r
+			   JOIN external_taxa t USING (source_id, upstream_taxon_id, canonical_name)
+			  WHERE r.source_id = $1 GROUP BY t.species_code ORDER BY t.species_code NULLS LAST`,
 			[SRC]
 		);
-		expect(rec.rows.map((r) => r.species_code)).toEqual([robin, null]);
+		expect(Object.fromEntries(rec.rows.map((r) => [r.species_code ?? 'none', Number(r.n)]))).toEqual({ [robin]: 10, [eider]: 12, none: 1 });
 
 		const row = await loadRow(lease.id);
 		expect(row.status).toBe('done');
@@ -454,7 +551,7 @@ describe('lifecycle', () => {
 		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
 		const lease = await claim();
 		const d = dataset();
-		const sent = await sendAll(lease, d, ['recent', 'taxa', 'totals', 'diagnostics', 'localities', 'places']);
+		const sent = await sendAll(lease, d, ['taxa', 'totals', 'diagnostics', 'localities', 'places']);
 		const dup = await chunk(lease, 'totals-1', 'totals', d.totals);
 		expect(dup.body).toEqual({ status: 'duplicate' });
 		const changed = await chunk(lease, 'totals-1', 'totals', d.totals.map((t, i) => (i === 0 ? { ...t, reports: t.reports + 1 } : t)));
@@ -715,7 +812,7 @@ describe('sweeper', () => {
 });
 
 describe('taxon matching and overrides', () => {
-	it('matches an unmatched taxon by override and rebuilds species and recent reports without a fetch', async () => {
+	it('matches an unmatched taxon by override and rebuilds species and the records\' species without a fetch', async () => {
 		await publishOnce();
 		const r = await setTaxonOverride({ sourceId: SRC, upstreamTaxonId: FAKE_ID, species: otherCode, userId });
 		expect(r.speciesCode).toBe(otherCode);
@@ -725,11 +822,16 @@ describe('taxon matching and overrides', () => {
 		);
 		expect(sp.rows[0].reports).toBe(1);
 		expect((await publishedCounts(SRC, REGION)).external_unmatched).toBe(0);
-		const rec = await query<{ species_code: string }>(
-			`SELECT species_code FROM external_recent_reports WHERE source_id = $1 AND upstream_record_id = $2`,
-			[SRC, `r2-${RUN}`]
-		);
-		expect(rec.rows[0].species_code).toBe(otherCode);
+		const fakeCode = async () =>
+			(
+				await query<{ species_code: string | null }>(
+					`SELECT DISTINCT t.species_code FROM external_records r
+					   JOIN external_taxa t USING (source_id, upstream_taxon_id, canonical_name)
+					  WHERE r.source_id = $1 AND r.upstream_taxon_id = $2`,
+					[SRC, FAKE_ID]
+				)
+			).rows.map((r) => r.species_code);
+		expect(await fakeCode()).toEqual([otherCode]);
 
 		// The override also applies to the next load.
 		const next = await publishOnce();
@@ -737,11 +839,7 @@ describe('taxon matching and overrides', () => {
 
 		expect(await removeTaxonOverride(SRC, FAKE_ID)).toBe(true);
 		expect((await publishedCounts(SRC, REGION)).external_unmatched).toBe(1);
-		const recAfter = await query<{ species_code: string | null }>(
-			`SELECT species_code FROM external_recent_reports WHERE source_id = $1 AND upstream_record_id = $2`,
-			[SRC, `r2-${RUN}`]
-		);
-		expect(recAfter.rows[0].species_code).toBeNull();
+		expect(await fakeCode()).toEqual([null]);
 	});
 
 	it('refuses an override to something that is not an eBird species', async () => {
@@ -753,8 +851,9 @@ describe('taxon matching and overrides', () => {
 		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
 		const lease = await claim();
 		const d = dataset();
-		d.recent = d.recent.map((r) => (r.upstream_taxon_id === ROBIN_ID ? { ...r, canonical_name: 'Erithacus rubeculus' } : r));
-		const sent = await sendAll(lease, d);
+		// td-bb214e: the second name now arrives in the taxa rows (no recent rows any more).
+		const taxa = [...derivedTaxa(d), { upstream_taxon_id: ROBIN_ID, canonical_name: 'Erithacus rubeculus', raw_name: 'Erithacus rubeculus', rank: 'SPECIES', local_name: null, red_list: null, red_list_url: null }];
+		const sent = await sendAll(lease, d, undefined, { taxa });
 		expect((await finish(lease, manifest(sent))).body!.error).toBe('taxon_name_conflict');
 	});
 });
@@ -763,12 +862,13 @@ describe('observer column', () => {
 	it('is refused unless the source stores observers', async () => {
 		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
 		const lease = await claim();
-		const row = { ...dataset().recent[0], observer: 'Kari Nordmann' };
-		const r = await chunk(lease, 'recent-obs', 'recent', [row]);
+		// td-bb214e: checked on a record's observers (the old recent kind is gone).
+		const row = { ...derivedRecords(dataset())[0], observers: ['Kari Nordmann'] };
+		const r = await chunk(lease, 'records-obs', 'records', [row]);
 		expect(r.status).toBe(422);
 		expect(r.body!.error).toBe('observer');
 		await query(`UPDATE external_sources SET store_observers = true WHERE id = $1`, [SRC]);
-		expect((await chunk(lease, 'recent-obs', 'recent', [row])).status).toBe(200);
+		expect((await chunk(lease, 'records-obs', 'records', [row])).status).toBe(200);
 	});
 });
 
@@ -828,18 +928,18 @@ describe('observers (Phase 2 rev B)', () => {
 		expect((await query(`SELECT 1 FROM external_places WHERE source_id = $1`, [SRC])).rowCount).toBe(0);
 	});
 
-	it('a recent report naming an observer is refused at finish too once the flag is off', async () => {
+	it('a record naming an observer is refused at finish too once the flag is off', async () => {
 		await query(`UPDATE external_sources SET store_observers = true WHERE id = $1`, [SRC]);
 		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
 		const lease = await claim();
 		const d = dataset();
-		(d as { recent: unknown[] }).recent = d.recent.map((r, i) => (i === 0 ? { ...r, observer: 'Kari Nordmann' } : r));
-		const sent = await sendAll(lease, d);
+		const records = derivedRecords(d).map((r, i) => (i === 0 ? { ...r, observers: ['Kari Nordmann'] } : r));
+		const sent = await sendAll(lease, d, undefined, { records });
 		await query(`UPDATE external_sources SET store_observers = false WHERE id = $1`, [SRC]);
 		const f = await finish(lease, manifest(sent));
 		expect(f.status).toBe(422);
 		expect(f.body!.error).toBe('observer');
-		expect((await query(`SELECT 1 FROM external_recent_reports WHERE source_id = $1`, [SRC])).rowCount).toBe(0);
+		expect((await query(`SELECT 1 FROM external_records WHERE source_id = $1`, [SRC])).rowCount).toBe(0);
 	});
 
 	it('a chunk is checked against the flag as it is now, not as it was when the token was read', async () => {
@@ -899,6 +999,8 @@ describe('subspecies matching (Phase 2 rev B)', () => {
 
 describe('records and taxa (td-769300)', () => {
 	const GULLS_ID = `gulls-${RUN}`;
+	/** td-bb214e: records the usual dataset sends to back its counts. */
+	const BACKING = 23;
 	const taxa = () => [
 		{ upstream_taxon_id: ROBIN_ID, canonical_name: 'Erithacus rubecula', raw_name: 'Erithacus rubecula', rank: 'SPECIES', local_name: 'rødstrupe', red_list: 'LC', red_list_url: 'https://artsdatabanken.no/lister/rodlisteforarter/2021/1' },
 		{ upstream_taxon_id: FAKE_ID, canonical_name: 'Nonexistus fakeus', raw_name: 'Nonexistus fakeus', rank: 'SPECIES', local_name: null, red_list: null, red_list_url: null },
@@ -909,7 +1011,7 @@ describe('records and taxa (td-769300)', () => {
 		place_key: `${REGION}:Nesna`,
 		upstream_taxon_id: ROBIN_ID,
 		canonical_name: 'Erithacus rubecula',
-		observed_on: '2026-06-03',
+		observed_on: JUNE_DAY,
 		count: 2,
 		locality: 'Skogsøy, Nesna, No',
 		lat: 66.2,
@@ -933,20 +1035,23 @@ describe('records and taxa (td-769300)', () => {
 		record('rec3', { upstream_taxon_id: GULLS_ID, canonical_name: 'Laridae', photos: null })
 	];
 
-	/** One full load with taxa and records, on top of the usual dataset. */
+	/**
+	 * One full load with taxa and records, on top of the usual dataset.
+	 * td-bb214e: the test's own taxa and records go in the same chunks as the
+	 * ones that back the dataset's counts (taxa merged by pair), so finish's
+	 * coverage checks pass; counts of records include those backing ones.
+	 */
 	async function publishRecords(opts: { region?: string; taxaRows?: unknown[]; recordRows?: unknown[]; expectStatus?: number; data?: ReturnType<typeof dataset> } = {}) {
 		const region = opts.region ?? REGION;
 		await queueExternalLoad({ sourceId: SRC, regionCode: region, requestedBy: null });
 		const lease = await claim();
-		const sent = await sendAll(lease, opts.data ?? dataset(region));
-		const taxaRows = opts.taxaRows ?? taxa();
-		const recordRows = opts.recordRows ?? records();
-		for (const [kind, rows] of [['taxa', taxaRows], ['records', recordRows]] as const) {
-			if (rows.length === 0) continue;
-			const r = await chunk(lease, `${kind}-1`, kind, rows as unknown[]);
-			expect(r.status, JSON.stringify(r.body)).toBe(200);
-			sent.push({ chunk_id: `${kind}-1`, kind, rows: rows.length, sha256: rowsDigest(rows as unknown[]) });
-		}
+		const data = opts.data ?? dataset(region);
+		const own = (opts.taxaRows ?? taxa()) as { upstream_taxon_id: string; canonical_name: string }[];
+		const key = (t: { upstream_taxon_id: string; canonical_name: string }) => `${t.upstream_taxon_id}\u0000${t.canonical_name}`;
+		const ownKeys = new Set(own.map(key));
+		const taxaRows = [...own, ...(derivedTaxa(data) as { upstream_taxon_id: string; canonical_name: string }[]).filter((t) => !ownKeys.has(key(t)))];
+		const recordRows = [...derivedRecords(data, region), ...(opts.recordRows ?? records())];
+		const sent = await sendAll(lease, data, undefined, { taxa: taxaRows, records: recordRows, region });
 		const f = await finish(lease, manifest(sent, {}, region));
 		expect(f.status, JSON.stringify(f.body)).toBe(opts.expectStatus ?? 200);
 		// A refused finish leaves the load leased; release it so the next one can be claimed.
@@ -956,7 +1061,8 @@ describe('records and taxa (td-769300)', () => {
 
 	it('publishes every record with its details, and each taxon once with its species code', async () => {
 		const { lease, f } = await publishRecords();
-		expect(f.body!.result.counts).toMatchObject({ taxa: 3, records: 3 });
+		// The test's 3 taxa plus the 2 eider taxa that only the backing records name.
+		expect(f.body!.result.counts).toMatchObject({ taxa: 5, records: BACKING + 3 });
 		const rec = await query<Record<string, any>>(
 			`SELECT place_key, observed_on::text, count, locality, lat, lon, uncertainty_m, observers, behaviour, activity, validation,
 			        notes, sex, photos, record_url, upstream_modified_at::text, load_id
@@ -965,7 +1071,7 @@ describe('records and taxa (td-769300)', () => {
 		);
 		expect(rec.rows[0]).toMatchObject({
 			place_key: `${REGION}:Nesna`,
-			observed_on: '2026-06-03',
+			observed_on: JUNE_DAY,
 			count: 2,
 			observers: [],
 			behaviour: ['feeding'],
@@ -1010,12 +1116,12 @@ describe('records and taxa (td-769300)', () => {
 			[SRC]
 		);
 		expect(n.rows).toEqual([
-			{ region_code: REGION, n: '1' },
-			{ region_code: OTHER_REGION, n: '1' }
+			{ region_code: REGION, n: String(BACKING + 1) },
+			{ region_code: OTHER_REGION, n: String(BACKING + 1) }
 		]);
 		const tx = await query<{ upstream_taxon_id: string; local_name: string | null }>(`SELECT upstream_taxon_id, local_name FROM external_taxa WHERE source_id = $1`, [SRC]);
 		// The gull family stays although this reload didn't send it; a name left out keeps the known one.
-		expect(tx.rows.map((t) => t.upstream_taxon_id).sort()).toEqual([FAKE_ID, GULLS_ID, ROBIN_ID].sort());
+		expect(tx.rows.map((t) => t.upstream_taxon_id).sort()).toEqual([EIDER_ID, EIDER_SYN_ID, FAKE_ID, GULLS_ID, ROBIN_ID].sort());
 		expect(tx.rows.find((t) => t.upstream_taxon_id === ROBIN_ID)!.local_name).toBe('rødstrupe');
 	});
 
@@ -1040,7 +1146,7 @@ describe('records and taxa (td-769300)', () => {
 		await query(`UPDATE external_sources SET store_observers = true WHERE id = $1`, [SRC]);
 		expect((await chunk(lease, 'records-1', 'records', named)).status).toBe(200);
 		expect((await chunk(lease, 'taxa-1', 'taxa', taxa())).status).toBe(200);
-		const sent = await sendAll(lease);
+		const sent = await sendAll(lease, dataset(), undefined, { taxa: false, records: false });
 		sent.push({ chunk_id: 'records-1', kind: 'records', rows: 1, sha256: rowsDigest(named) });
 		sent.push({ chunk_id: 'taxa-1', kind: 'taxa', rows: 3, sha256: rowsDigest(taxa()) });
 		await query(`UPDATE external_sources SET store_observers = false WHERE id = $1`, [SRC]);
@@ -1060,7 +1166,7 @@ describe('records and taxa (td-769300)', () => {
 		await query(`UPDATE external_sources SET store_observers = true WHERE id = $1`, [SRC]);
 		expect((await chunk(lease, 'records-1', 'records', credited)).status).toBe(200);
 		expect((await chunk(lease, 'taxa-1', 'taxa', taxa())).status).toBe(200);
-		const sent = await sendAll(lease);
+		const sent = await sendAll(lease, dataset(), undefined, { taxa: false, records: false });
 		sent.push({ chunk_id: 'records-1', kind: 'records', rows: 1, sha256: rowsDigest(credited) });
 		sent.push({ chunk_id: 'taxa-1', kind: 'taxa', rows: 3, sha256: rowsDigest(taxa()) });
 		await query(`UPDATE external_sources SET store_observers = false WHERE id = $1`, [SRC]);
@@ -1075,25 +1181,24 @@ describe('records and taxa (td-769300)', () => {
 		const only = { upstream_taxon_id: ONLY_ID, canonical_name: 'Recordus onlyus', raw_name: 'Recordus onlyus', rank: 'SPECIES', local_name: null, red_list: null, red_list_url: null };
 		// Matched by name and held only in records, so never listed as unmatched.
 		const magpie = { upstream_taxon_id: MAGPIE_ID, canonical_name: 'Pica pica', raw_name: 'Pica pica', rank: 'SPECIES', local_name: 'skjære', red_list: 'LC', red_list_url: null };
+		// td-bb214e (CODEX1 rounds 10 F4, 19 F1): dated the day after the window,
+		// the only day a first-of-month load is sure to cover, so no month cell
+		// is derived for them and the record-only branch is what lists the taxon.
+		const after = addDaysIso(WINDOW_END, 1);
 		const rows = [
 			...records(),
-			record('rec10', { upstream_taxon_id: ONLY_ID, canonical_name: 'Recordus onlyus', observed_on: '2026-10-02' }),
-			record('rec11', { upstream_taxon_id: ONLY_ID, canonical_name: 'Recordus onlyus', observed_on: '2026-10-03' }),
-			record('rec12', { upstream_taxon_id: MAGPIE_ID, canonical_name: 'Pica pica', observed_on: '2026-10-04' })
+			record('rec10', { upstream_taxon_id: ONLY_ID, canonical_name: 'Recordus onlyus', observed_on: after }),
+			record('rec11', { upstream_taxon_id: ONLY_ID, canonical_name: 'Recordus onlyus', observed_on: after }),
+			record('rec12', { upstream_taxon_id: MAGPIE_ID, canonical_name: 'Pica pica', observed_on: after })
 		];
-		// One of the two records is also a recent report: it must be counted once.
-		const data = dataset();
-		data.recent = [
-			...data.recent,
-			{ ...data.recent[0], upstream_record_id: `rec11-${RUN}`, upstream_taxon_id: ONLY_ID, canonical_name: 'Recordus onlyus', observed_on: '2026-10-03' }
-		];
-		await publishRecords({ taxaRows: [...taxa(), only, magpie], recordRows: rows, data });
+		await publishRecords({ taxaRows: [...taxa(), only, magpie], recordRows: rows });
+		expect((await query(`SELECT 1 FROM external_taxon_month WHERE source_id = $1 AND upstream_taxon_id = $2`, [SRC, ONLY_ID])).rowCount).toBe(0);
 		const listed = await query<{ reason: string; reports: string }>(
 			`SELECT reason, reports FROM external_unmatched WHERE source_id = $1 AND region_code = $2 AND upstream_taxon_id = $3`,
 			[SRC, REGION, ONLY_ID]
 		);
 		expect(listed.rows).toEqual([{ reason: 'no_match', reports: '2' }]);
-		// The fake species keeps its window count (1), not that plus its record and recent report.
+		// The fake species keeps its window count (1), not that plus its records.
 		const fake = await query<{ reports: string }>(`SELECT reports FROM external_unmatched WHERE source_id = $1 AND upstream_taxon_id = $2`, [SRC, FAKE_ID]);
 		expect(fake.rows[0].reports).toBe('1');
 		// The gull family is not a species and is never listed.
@@ -1151,7 +1256,8 @@ describe('records and taxa (td-769300)', () => {
 
 		// Matched taxa are listed with their Norwegian name, eBird name, how they matched and their reports.
 		const robinRow = src.matched.find((m) => m.upstreamTaxonId === ROBIN_ID);
-		expect(robinRow).toMatchObject({ localName: 'rødstrupe', speciesCode: robin, method: 'scientific', reports: 1 });
+		// The 10 records backing the June robin cell plus the test's own one (td-bb214e).
+		expect(robinRow).toMatchObject({ localName: 'rødstrupe', speciesCode: robin, method: 'scientific', reports: 11 });
 		expect(src.matched.some((m) => m.upstreamTaxonId === GULLS_ID || m.upstreamTaxonId === FAKE_ID)).toBe(false);
 
 		// Changing an automatic match moves every derived row to the new species.
@@ -1165,8 +1271,16 @@ describe('records and taxa (td-769300)', () => {
 		expect(await robinRows(robin)).toBe(0);
 		expect(await robinRows(otherCode)).toBe(otherBefore + before);
 		// …and the latest reports with it (CODEX1 td-b856c7 review).
+		// td-bb214e: the robin records' species comes from the source-wide taxon row.
 		const recentCodes = async () =>
-			(await query<{ species_code: string }>(`SELECT DISTINCT species_code FROM external_recent_reports WHERE source_id = $1 AND upstream_taxon_id = $2`, [SRC, ROBIN_ID])).rows.map((x) => x.species_code);
+			(
+				await query<{ species_code: string }>(
+					`SELECT DISTINCT t.species_code FROM external_records r
+					   JOIN external_taxa t USING (source_id, upstream_taxon_id, canonical_name)
+					  WHERE r.source_id = $1 AND r.upstream_taxon_id = $2`,
+					[SRC, ROBIN_ID]
+				)
+			).rows.map((x) => x.species_code);
 		expect(await recentCodes()).toEqual([otherCode]);
 		src = await mine();
 		expect(src.matched.find((m) => m.upstreamTaxonId === ROBIN_ID)).toMatchObject({ speciesCode: otherCode, method: 'override' });
@@ -1208,6 +1322,25 @@ describe('job chip', () => {
 		jobs = await externalLoadsForUser(userId);
 		expect(jobs[0].presentation.state).toBe('complete');
 		expect(await externalLoadsForUser(-1)).toEqual([]);
+	});
+
+	it('never sends a sighting or record id from an older stored reason to the requester (td-bb214e, CODEX1 code review round 7 F1)', async () => {
+		const { loadId } = await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: userId });
+		// A failure stored by an older connector, as failLoad keeps it.
+		await query(`UPDATE external_loads SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`, [
+			loadId,
+			'Artportalen county 6 kept changing while read (sighting 987654321 turned up in two months); try again later'
+		]);
+		let jobs = await externalLoadsForUser(userId);
+		const failed = jobs.find((j) => j.id === loadId)!;
+		expect(failed.error).toBe('Artportalen county 6 kept changing while read (a sighting turned up in two months); try again later');
+		expect(failed.presentation).toMatchObject({ state: 'failed', explanation: failed.error });
+		expect(JSON.stringify(jobs)).not.toContain('987654321');
+		// A queued retry still carrying the old reason.
+		await query(`UPDATE external_loads SET status = 'queued', attempt = 1, finished_at = NULL, error = $2 WHERE id = $1`, [loadId, 'Record abcSECRET names a taxon that was never sent.']);
+		jobs = await externalLoadsForUser(userId);
+		expect(jobs.find((j) => j.id === loadId)!.error).toBe('a record names a taxon that was never sent.');
+		expect(JSON.stringify(jobs)).not.toContain('abcSECRET');
 	});
 });
 
@@ -1281,7 +1414,6 @@ describe('CODEX1 review regressions', () => {
 		const lease = await claim();
 		const d = dataset(OTHER_REGION);
 		d.taxa = d.taxa.map((t) => (t.upstream_taxon_id === ROBIN_ID ? { ...t, canonical_name: 'Erithacus rubeculus' } : t));
-		d.recent = d.recent.map((r) => (r.upstream_taxon_id === ROBIN_ID ? { ...r, canonical_name: 'Erithacus rubeculus', upstream_record_id: `${r.upstream_record_id}-19` } : { ...r, upstream_record_id: `${r.upstream_record_id}-19` }));
 		const sent = await sendAll(lease, d);
 		expect((await finish(lease, manifest(sent, {}, OTHER_REGION))).status).toBe(200);
 		for (let i = 0; i < 3; i++) {
@@ -1299,28 +1431,35 @@ describe('CODEX1 review regressions', () => {
 		}
 	});
 
-	it('publishes unmatched totals beyond int4 instead of failing the finish', async () => {
-		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
-		const lease = await claim();
-		const places = [{ place_key: REGION, name: 'Nordland', level: 'region', parent_key: null, lat: null, lon: null, upstream_place_id: null }];
-		const big = 2147483647;
-		const totals = MONTHS.map((month) => ({ place_key: REGION, month, reports: month === 1 ? big : month === 2 ? 1 : 0, unkeyed: 0 }));
-		const taxa = [1, 2].map((month) => ({ place_key: REGION, month, upstream_taxon_id: FAKE_ID, canonical_name: 'Nonexistus fakeus', raw_name: 'Nonexistus fakeus', rank: 'SPECIES', reports: month === 1 ? big : 1 }));
-		const sent: Sent[] = [];
-		for (const [kind, rows] of [['places', places], ['totals', totals], ['taxon_month', taxa]] as const) {
-			expect((await chunk(lease, `${kind}-1`, kind, rows as unknown[])).status).toBe(200);
-			sent.push({ chunk_id: `${kind}-1`, kind, rows: rows.length, sha256: rowsDigest(rows as unknown[]) });
-		}
-		const r = await finish(lease, manifest(sent, { places: [REGION] }));
-		expect(r.status, JSON.stringify(r.body)).toBe(200);
-		expect(r.body!.result.unmatched_reports).toBe(2147483648);
+	it('derives unmatched totals beyond int4 instead of failing', async () => {
+		// td-bb214e (CODEX1 round 9 F2): no conforming load can carry 2^31 reports
+		// (MAX_LOAD_ROWS is 1,000,000, and every report now needs its record), so
+		// the bigint sum is checked at the derivation layer on owned published rows.
+		await publishOnce();
+		await query(
+			`UPDATE external_taxon_month SET reports = 2147483647
+			  WHERE source_id = $1 AND region_code = $2 AND place_key = $2 AND upstream_taxon_id = $3 AND month = 6`,
+			[SRC, REGION, FAKE_ID]
+		);
+		await query(
+			`INSERT INTO external_taxon_month (source_id, region_code, place_key, month, upstream_taxon_id, canonical_name, raw_name, reports, load_id)
+			 SELECT source_id, region_code, place_key, 7, upstream_taxon_id, canonical_name, raw_name, 1, load_id
+			   FROM external_taxon_month WHERE source_id = $1 AND region_code = $2 AND place_key = $2 AND upstream_taxon_id = $3 AND month = 6`,
+			[SRC, REGION, FAKE_ID]
+		);
+		await rematchSource(SRC);
+		const un = await query<{ reports: string }>(`SELECT reports FROM external_unmatched WHERE source_id = $1 AND upstream_taxon_id = $2`, [SRC, FAKE_ID]);
+		expect(un.rows[0].reports).toBe('2147483648');
 	});
 
 	it('answers 422, not 500, for a year PostgreSQL cannot store', async () => {
 		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
 		const lease = await claim();
-		const r = await chunk(lease, 'recent-y0', 'recent', [{ ...dataset().recent[0], observed_on: '0000-01-01' }]);
+		// td-bb214e: on a records row, asserting the date error itself (an unknown
+		// kind would also be a 422).
+		const r = await chunk(lease, 'records-y0', 'records', [{ ...derivedRecords(dataset())[0], observed_on: '0000-01-01' }]);
 		expect(r.status).toBe(422);
+		expect(r.body!.message).toMatch(/year must be/);
 	});
 
 	it('refuses a window that is not the latest complete months for the load', async () => {
@@ -1390,7 +1529,9 @@ describe('window frozen at queue time (CODEX1 re-review)', () => {
 		expect((lease as Lease & { window_ends: string[] }).window_ends).toEqual(['2026-09-30', '2026-08-31']);
 		const again = await call(claimRoute, null, { contract_version: 1, idempotency_key: 'claim-window-replay' });
 		expect(again.status).toBe(204);
-		const sent = await sendAll(lease);
+		// The backing records come from the frozen window this finish uses, not
+		// the suite's clock (CODEX1 code review round 5 F2).
+		const sent = await sendAll(lease, dataset(), undefined, { records: derivedRecords(dataset(), REGION, { start: '2024-10-01', end: '2026-09-30' }) });
 		const october = await finish(lease, manifest(sent, { window_start: windowStartFor('2026-10-31', 24), window_end: '2026-10-31' }));
 		expect(october.status).toBe(422);
 		const ok = await finish(lease, manifest(sent, { window_start: windowStartFor('2026-09-30', 24), window_end: '2026-09-30' }));
@@ -1404,5 +1545,233 @@ describe('window frozen at queue time (CODEX1 re-review)', () => {
 		const replay = await claim('claim-window-same');
 		expect((replay as Lease & { window_ends: string[] }).window_ends).toEqual((first as Lease & { window_ends: string[] }).window_ends);
 		expect((first as Lease & { window_ends: string[] }).window_ends[0]).toBe(WINDOW_END);
+	});
+});
+
+describe('finish coverage checks (td-bb214e)', () => {
+	/** Queue, claim, send the dataset with the given records, and finish. */
+	async function attempt(d: Data, records: unknown[] | undefined, over: Record<string, unknown> = {}) {
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		const lease = await claim();
+		const sent = await sendAll(lease, d, undefined, records === undefined ? {} : { records });
+		const f = await finish(lease, manifest(sent, over));
+		if (f.status !== 200) await call(failRoute, lease.id, { ...fence(lease), reason: 'test', retryable: false });
+		return { lease, f };
+	}
+
+	it('publishes with pins checked, and refuses a manifest that does not state its records', async () => {
+		const { lease } = await publishOnce();
+		expect((await query<{ pins_checked: boolean }>(`SELECT pins_checked FROM external_loads WHERE id = $1`, [lease.id])).rows[0].pins_checked).toBe(true);
+		const before = await publishedCounts(SRC, REGION);
+		const loadBefore = (await query<{ load_id: string }>(`SELECT load_id FROM external_places WHERE source_id = $1 AND place_key = $2`, [SRC, REGION])).rows[0].load_id;
+		// CODEX1 code review F3: an otherwise consistent, empty replacement whose
+		// manifest only leaves the records key out, receipts intact.
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		const l2 = await claim();
+		const places = [{ place_key: REGION, name: 'Nordland', level: 'region', parent_key: null, lat: null, lon: null, upstream_place_id: null }];
+		const totals = MONTHS.map((month) => ({ place_key: REGION, month, reports: 0, unkeyed: 0 }));
+		const sent: Sent[] = [];
+		for (const [kind, rows] of [['places', places], ['totals', totals]] as const) {
+			expect((await chunk(l2, `${kind}-1`, kind, rows as unknown[])).status).toBe(200);
+			sent.push({ chunk_id: `${kind}-1`, kind, rows: rows.length, sha256: rowsDigest(rows as unknown[]) });
+		}
+		const m = manifest(sent, { places: [REGION] });
+		delete (m.counts as Record<string, number>).records;
+		const f = await finish(l2, m);
+		expect(f.status).toBe(422);
+		expect(f.body!.error).toBe('records_required');
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+		expect((await query<{ load_id: string }>(`SELECT load_id FROM external_places WHERE source_id = $1 AND place_key = $2`, [SRC, REGION])).rows[0].load_id).toBe(loadBefore);
+		// The same manifest stating records: 0 publishes.
+		const ok = await finish(l2, manifest(sent, { places: [REGION] }));
+		expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+	});
+
+	it('refuses a replacement whose records fall short of one species cell, though county totals balance', async () => {
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		const d = dataset();
+		const all = derivedRecords(d);
+		const robin1 = all.find((r) => r.upstream_taxon_id === ROBIN_ID)!;
+		// One robin record replaced by an eider one: the county count still adds up.
+		const records = all.filter((r) => r !== robin1);
+		records.push({ ...robin1, upstream_record_id: `swap-${RUN}`, upstream_taxon_id: EIDER_ID, canonical_name: 'Somateria mollissima' });
+		const { f } = await attempt(d, records);
+		expect(f.status).toBe(422);
+		expect(f.body!.error).toBe('records_required');
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+	});
+
+	it('refuses 1 record against a cell of 10 on a replacement, and 0 records on a first load', async () => {
+		const d = dataset();
+		const first = await attempt(d, []);
+		expect(first.f.body!.error).toBe('records_required');
+		expect((await publishedCounts(SRC, REGION)).external_places).toBe(0);
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		const one = await attempt(d, [derivedRecords(d)[0]]);
+		expect(one.f.body!.error).toBe('records_required');
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+	});
+
+	it('needs no extra records for municipal cells, and refuses a municipal cell above the county', async () => {
+		// The dataset already has Nesna's 4 robins inside the county's 10: it publishes.
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		const d = dataset();
+		d.taxa = d.taxa.map((t) => (t.place_key === `${REGION}:Nesna` ? { ...t, reports: 11 } : t));
+		d.totals = d.totals.map((t) => (t.place_key === `${REGION}:Nesna` && t.month === 6 ? { ...t, reports: 11 } : t));
+		const { f } = await attempt(d, derivedRecords(dataset()));
+		expect(f.body!.error).toBe('records_required');
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+	});
+
+	it('refuses county totals backed by a family record, and a municipality counted above the county', async () => {
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		// June: 2 reports, 1 unkeyed, no cells; the only record is a gull family one.
+		const d = dataset();
+		d.taxa = [];
+		d.totals = d.totals.map((t) => (t.month === 6 ? { ...t, reports: t.place_key === REGION ? 2 : 0, unkeyed: t.place_key === REGION ? 1 : 0 } : t));
+		const GULL = `gull-cov-${RUN}`;
+		const gull = { ...derivedRecords(dataset())[0], upstream_record_id: `gull-${RUN}`, upstream_taxon_id: GULL, canonical_name: 'Laridae' };
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		let lease = await claim();
+		let sent = await sendAll(lease, d, undefined, {
+			taxa: [{ upstream_taxon_id: GULL, canonical_name: 'Laridae', raw_name: 'Laridae', rank: 'OTHER', local_name: null, red_list: null, red_list_url: null }],
+			records: [gull]
+		});
+		let f = await finish(lease, manifest(sent));
+		expect(f.body!.error).toBe('records_required');
+		await call(failRoute, lease.id, { ...fence(lease), reason: 'test', retryable: false });
+		// County zero, one keyed municipal report, no records.
+		const z = dataset();
+		z.taxa = [];
+		z.totals = z.totals.map((t) => (t.month === 6 ? { ...t, reports: t.place_key === REGION ? 0 : 1, unkeyed: 0 } : t));
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		lease = await claim();
+		sent = await sendAll(lease, z, undefined, { records: [] });
+		f = await finish(lease, manifest(sent));
+		expect(f.body!.error).toBe('records_required');
+		await call(failRoute, lease.id, { ...fence(lease), reason: 'test', retryable: false });
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+	});
+
+	it('refuses a record dated after the coverage end, and accepts one on it', async () => {
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		const d = dataset();
+		const through = addDaysIso(WINDOW_END, 1);
+		const base = derivedRecords(d);
+		const late = await attempt(d, [...base, { ...base[0], upstream_record_id: `late-${RUN}`, observed_on: addDaysIso(through, 1) }], {
+			source_snapshot: { through }
+		});
+		expect(late.f.body!.error).toBe('records_required');
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+		const on = await attempt(d, [...base, { ...base[0], upstream_record_id: `on-${RUN}`, observed_on: through }], { source_snapshot: { through } });
+		expect(on.f.status, JSON.stringify(on.f.body)).toBe(200);
+	});
+
+	it('refuses an explicit through past the finish day, though not past the retrieval day (CODEX1 code review round 12 F1)', async () => {
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		const loadBefore = (await query<{ load_id: string }>(`SELECT load_id FROM external_places WHERE source_id = $1 AND place_key = $2`, [SRC, REGION])).rows[0].load_id;
+		// Retrieved at 00:01 UTC on day X, finished at 23:59 UTC on the day before, through = day X.
+		// Day X is the day after the window, never in the future, even on the 1st of a month.
+		const dayX = addDaysIso(WINDOW_END, 1);
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		const lease = await claim();
+		const sent = await sendAll(lease);
+		const m = manifest(sent, { retrieved_at: `${dayX}T00:01:00Z`, source_snapshot: { through: dayX } });
+		const connector = { connectorId: tokenId, sourceId: SRC, storeObservers: false };
+		const err = await finishLoad(connector, lease.id, { lease_token: lease.lease_token, attempt: lease.attempt }, m, {
+			finishNowForTest: new Date(`${addDaysIso(dayX, -1)}T23:59:00Z`)
+		}).catch((e) => e);
+		expect(err).toMatchObject({ status: 422, code: 'invalid_manifest' });
+		expect(String(err.message)).toMatch(/anchor/);
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+		expect((await query<{ load_id: string }>(`SELECT load_id FROM external_places WHERE source_id = $1 AND place_key = $2`, [SRC, REGION])).rows[0].load_id).toBe(loadBefore);
+		// The same manifest with a finish later that day publishes.
+		const ok = await finishLoad(connector, lease.id, { lease_token: lease.lease_token, attempt: lease.attempt }, m, {
+			finishNowForTest: new Date(`${dayX}T00:05:00Z`)
+		});
+		expect(ok.status).toBe('done');
+	});
+
+	it('refuses an invalid coverage end even on an empty replacement', async () => {
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		const lease = await claim();
+		const places = [{ place_key: REGION, name: 'Nordland', level: 'region', parent_key: null, lat: null, lon: null, upstream_place_id: null }];
+		const totals = MONTHS.map((month) => ({ place_key: REGION, month, reports: 0, unkeyed: 0 }));
+		const sent: Sent[] = [];
+		for (const [kind, rows] of [['places', places], ['totals', totals]] as const) {
+			expect((await chunk(lease, `${kind}-1`, kind, rows as unknown[])).status).toBe(200);
+			sent.push({ chunk_id: `${kind}-1`, kind, rows: rows.length, sha256: rowsDigest(rows as unknown[]) });
+		}
+		// No `through`, retrieved before the window ended: no coverage end.
+		const f = await finish(lease, manifest(sent, { places: [REGION], retrieved_at: `${WINDOW_END}T12:00:00Z` }));
+		expect(f.status).toBe(422);
+		expect(f.body!.error).toBe('invalid_manifest');
+		expect(f.body!.message).toMatch(/anchor/);
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+	});
+});
+
+describe("the old 14-day 'recent' kind (td-bb214e)", () => {
+	const legacyRow = () => ({
+		upstream_record_id: `r1-${RUN}`, place_key: `${REGION}:Nesna`, upstream_taxon_id: ROBIN_ID, canonical_name: 'Erithacus rubecula',
+		observed_on: JUNE_DAY, count: 1, locality: 'Skogsøy, Nesna', lat: 66.2, lon: 13.0, uncertainty_m: 100, generalized: false,
+		record_url: 'https://www.artsobservasjoner.no/Sighting/1', observer: null
+	});
+
+	it('refuses a recent chunk, and a manifest listing one or counting it, and the county stays', async () => {
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		const lease = await claim();
+		const r = await chunk(lease, 'recent-1', 'recent', [legacyRow()]);
+		expect(r.status).toBe(422);
+		const sent = await sendAll(lease);
+		const counted = await finish(lease, manifest(sent, { counts: { ...manifest(sent).counts, recent: 0 } }));
+		expect(counted.body!.error).toBe('invalid_manifest');
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+	});
+
+	it("an attempt the old app gave a 'recent' receipt can't finish under release 1, either way", async () => {
+		await publishOnce();
+		const before = await publishedCounts(SRC, REGION);
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		const lease = await claim();
+		const sent = await sendAll(lease);
+		const rows = [legacyRow()];
+		// As the old app stored it: a receipt of kind 'recent' (its CHECK still allows the value).
+		await query(`INSERT INTO external_load_chunks (load_id, chunk_id, kind, sha256, rows, bytes) VALUES ($1, 'recent-1', 'recent', $2, 1, 100)`, [
+			lease.id,
+			rowsDigest(rows)
+		]);
+		const legacy = await finish(lease, manifest([...sent, { chunk_id: 'recent-1', kind: 'recent', rows: 1, sha256: rowsDigest(rows) }]));
+		expect(legacy.body!.error).toBe('invalid_manifest');
+		const omitting = await finish(lease, manifest(sent));
+		expect(omitting.body!.error).toBe('manifest_mismatch');
+		expect(await publishedCounts(SRC, REGION)).toEqual(before);
+	});
+
+	it('replays a committed finish with its stored result, even when the retry carries a legacy manifest', async () => {
+		await queueExternalLoad({ sourceId: SRC, regionCode: REGION, requestedBy: null });
+		const lease = await claim();
+		const sent = await sendAll(lease);
+		const first = await finish(lease, manifest(sent));
+		expect(first.status).toBe(200);
+		const legacy = manifest([...sent, { chunk_id: 'recent-1', kind: 'recent', rows: 1, sha256: 'e'.repeat(64) }], { counts: { ...manifest(sent).counts, recent: 1 } });
+		const again = await finish(lease, legacy);
+		expect(again.status).toBe(200);
+		expect(again.body).toEqual(first.body);
+		// Superseded by a newer load: still the stored result.
+		await publishOnce();
+		const late = await finish(lease, legacy);
+		expect(late.status).toBe(200);
+		expect(late.body).toEqual(first.body);
 	});
 });

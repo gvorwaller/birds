@@ -11,7 +11,8 @@ import type { Window } from './aggregate';
 import { readCounty, type FetchOptions, type FetchProgress } from './fetch';
 import { IngestCallError, type ClaimedLoad, type IngestClient, type Progress } from './ingest';
 import { buildChunks, buildManifest, filterFingerprint } from './payload';
-import { RecordSpool } from './spool';
+import { RecordSpool, type SpoolIo } from './spool';
+import { SpoolIntegrityError } from '../shared/spool-io';
 import { validateChunkRows, type ManifestChunk } from '$server/external-sources/contract';
 
 export type Log = (event: string, fields?: Record<string, unknown>) => void;
@@ -48,6 +49,8 @@ export interface RunDeps {
 	fetchOpts?: FetchOptions;
 	/** Test seam: where the record spool's folder goes (default: the OS temp folder). */
 	spoolDir?: string;
+	/** Test seam (td-bb214e): the spool's file I/O, to force write, read and close failures. */
+	spoolIo?: SpoolIo;
 }
 
 export type RunOutcome = 'done' | 'failed' | 'lease_lost' | 'stopped';
@@ -101,7 +104,7 @@ export async function runLoad(deps: RunDeps, load: ClaimedLoad, stop: AbortSigna
 		progress.phase = 'fetching';
 		const retrievedAt = new Date();
 		const before = { requests: artskart.requests, bytes: artskart.bytes, at: Date.now() };
-		spool = new RecordSpool(deps.spoolDir);
+		spool = new RecordSpool(deps.spoolDir, deps.spoolIo);
 		const agg = await readCounty(artskart, region, county, window, pages, signal, deps.fetchOpts, spool);
 		log('county_fetched', {
 			load: load.id,
@@ -185,8 +188,12 @@ export async function runLoad(deps: RunDeps, load: ClaimedLoad, stop: AbortSigna
 			return 'lease_lost';
 		}
 		const stopped = stop.aborted;
+		// td-bb214e: a record-spool failure before /finish is retryable.
 		const retryable =
-			stopped || (err instanceof LoadError || err instanceof ArtskartError || err instanceof IngestCallError ? err.retryable : false);
+			stopped ||
+			(err instanceof LoadError || err instanceof ArtskartError || err instanceof IngestCallError || err instanceof SpoolIntegrityError
+				? err.retryable
+				: false);
 		const reason = stopped
 			? 'The connector was stopped; the load goes back to the queue.'
 			: err instanceof Error
@@ -200,8 +207,17 @@ export async function runLoad(deps: RunDeps, load: ClaimedLoad, stop: AbortSigna
 		}
 		return stopped ? 'stopped' : 'failed';
 	} finally {
-		spool?.close();
-		clearInterval(timer);
-		stop.removeEventListener('abort', onStop);
+		// td-bb214e: the timers and the stop listener are disarmed first, and a
+		// cleanup failure never turns a settled outcome into an error.
+		try {
+			clearInterval(timer);
+			stop.removeEventListener('abort', onStop);
+		} finally {
+			try {
+				spool?.close();
+			} catch (cleanupErr) {
+				log('spool_cleanup_failed', { load: load.id, region, error: cleanupErr instanceof Error ? cleanupErr.name : 'error' });
+			}
+		}
 	}
 }

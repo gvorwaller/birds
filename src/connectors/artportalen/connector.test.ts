@@ -4,7 +4,9 @@
  * ([C1-3]) and the secrets the connector idles without ([C1-6]).
  */
 import { readFileSync } from 'node:fs';
+import { closeSync, openSync, rmSync, writeSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { SpoolIntegrityError } from '../shared/spool-io';
 import { MAX_FINISH_BODY_BYTES, MAX_LOAD_BYTES, MAX_LOAD_ROWS, validateChunkRows, type RecordRow } from '$server/external-sources/contract';
 import { RecordSpool } from '../shared/spool';
 import { buildChunks } from '../shared/payload';
@@ -18,7 +20,6 @@ import { fakeSos, makeSosRecord, type SosCall } from './fixtures/fake-sos';
 import { WINDOW, jonkopingRecords } from './fixtures/scenario';
 import type { CompactRecord } from '../shared/records';
 import { CountyAggregate } from '../shared/aggregate';
-import { MAX_RECENT_ROWS } from '../shared/limits';
 
 const sos = (fake: ReturnType<typeof fakeSos>) => new SosClient('k'.repeat(32), { fetch: fake.fetch, sleep: async () => {} });
 const compact = (over: Record<string, unknown> = {}) => compactRecord(makeSosRecord(over)) as CompactRecord;
@@ -142,13 +143,12 @@ describe('record mapping', () => {
 		expect(r.id).toBe('42');
 		expect(r.url).toBe('https://www.artportalen.se/sighting/42');
 		expect(compact({ ...mismatched, 'occurrence.url': 'http://www.artportalen.se/sighting/1' }).url).toBe('https://www.artportalen.se/sighting/42');
-		// Both published row kinds carry the matching link.
+		// The published record carries the matching link.
 		const rows: RecordRow[] = [];
-		const agg = new CountyAggregate('SE-F', 'Jönköpings län', WINDOW, (row) => rows.push(row), { sourceLabel: 'Artportalen', locale: 'sv', recentKeepDays: 14, strictRecent: true });
+		const agg = new CountyAggregate('SE-F', 'Jönköpings län', WINDOW, (row) => rows.push(row), { sourceLabel: 'Artportalen', locale: 'sv' });
 		agg.add(r);
-		const p = agg.payload();
+		agg.payload();
 		expect(rows[0]).toMatchObject({ upstream_record_id: '42', record_url: 'https://www.artportalen.se/sighting/42' });
-		expect(p.recent[0]).toMatchObject({ upstream_record_id: '42', record_url: 'https://www.artportalen.se/sighting/42' });
 	});
 
 	it('marks an absent report and an undated one', () => {
@@ -250,8 +250,6 @@ describe('privacy screening [C1-5]', () => {
 		expect(hidden).toMatchObject({ lat: null, lon: null, uncertainty_m: null, locality: null, observers: [], record_url: null, notes: null, place_key: 'SE-F:Jönköping' });
 		const secret = rows.find((r) => r.observed_on === '2026-10-09')!;
 		expect(secret).toMatchObject({ lat: null, observers: [], record_url: null });
-		// Never a latest-reports row: those need a link.
-		expect(p.recent.map((x) => x.observed_on)).not.toContain('2026-10-09');
 		// The kommun's location is the median of exact points only.
 		expect(p.places.find((x) => x.place_key === 'SE-F:Jönköping')).toMatchObject({ lat: 58.04, lon: 14.33, upstream_place_id: '680' });
 	});
@@ -271,12 +269,13 @@ describe('reading a county', () => {
 			expect(evidence).toHaveLength(13);
 			expect(evidence.every((e) => e.count === e.total && e.reads === 1)).toBe(true);
 			expect(fake.calls.every((c) => c.county === 6)).toBe(true);
-			// In-window records only: 11 for SE-F; the two October 2026 Coots are recent only.
+			// In-window records only: 11 for SE-F; the two October 2026 Coots are records after the window.
 			expect(p.stats.records).toBe(11);
 			expect(p.stats.unkeyed).toBe(1);
 			expect(p.places.map((x) => x.place_key)).toEqual(['SE-F', 'SE-F:Jönköping', 'SE-F:Nässjö']);
-			expect(p.recent.map((x) => x.observed_on).slice(0, 2)).toEqual(['2026-10-08', '2026-10-01']);
-			expect(p.stats.recentTo).toBe('2026-10-09');
+			// td-bb214e: no 14-day latest-reports list any more.
+			expect('recent' in p).toBe(false);
+			expect(p.stats.recordRows).toBe(14);
 			expect(p.observers.find((o) => o.place_key === 'SE-F')?.observer).toBe('Observer A');
 			expect(p.taxa.find((t) => t.canonical_name === 'Motacilla flava thunbergi')?.rank).toBe('SUBSPECIES');
 			for (const c of buildChunks('SE-F', p, true)) validateChunkRows(c.kind, c.rowData, c.sha256, { region: 'SE-F', storeObservers: true });
@@ -285,6 +284,41 @@ describe('reading a county', () => {
 		} finally {
 			spool.close();
 		}
+	});
+
+	// td-bb214e (CODEX1 code review round 2 F4): month-buffer cleanup never
+	// hides the original error, and alone is a sanitized, retryable failure.
+	describe('month buffer cleanup', () => {
+		const io = (removeFails: boolean) => ({
+			open: (p: string) => openSync(p, 'w', 0o600),
+			write: writeSync,
+			close: closeSync,
+			remove: (dir: string) => {
+				rmSync(dir, { recursive: true, force: true });
+				if (removeFails) throw Object.assign(new Error(`EACCES: permission denied, rmdir '${dir}'`), { code: 'EACCES' });
+			}
+		});
+		const q = { county: 6, from: '2026-05-01', to: '2026-05-31' };
+
+		it('keeps the original provider error (and its retryability) when cleanup also fails', async () => {
+			const fake = fakeSos({
+				records: jonkopingRecords(),
+				intercept: (call) => (call.kind === 'page' && call.cursor ? new Response('offline', { status: 503 }) : undefined)
+			});
+			const err = await readSlice(sos(fake), q, progress(), signal(), { pageSize: 2, bufferIo: io(true) }).catch((e) => e);
+			expect(err).toBeInstanceOf(SosError);
+			expect(err.retryable).toBe(true);
+			expect(String(err.message)).not.toContain('EACCES');
+		});
+
+		it('a cleanup failure on its own is a SpoolIntegrityError without the local path', async () => {
+			const fake = fakeSos({ records: jonkopingRecords() });
+			const err = await readCounty(sos(fake), 'SE-F', 6, WINDOW, progress(), signal(), { pageSize: 2, bufferIo: io(true) }).catch((e) => e);
+			expect(err).toBeInstanceOf(SpoolIntegrityError);
+			expect(err.retryable).toBe(true);
+			expect(String(err.message)).toContain('EACCES');
+			expect(String(err.message)).not.toMatch(/birds-se-month-|\//);
+		});
 	});
 
 	it('re-reads a month whose total changes mid-read, then accepts it', async () => {
@@ -474,32 +508,6 @@ describe('reading a county', () => {
 		const { agg } = await readCounty(sos(settles), 'SE-F', 6, WINDOW, progress(), signal());
 		const p = agg.payload();
 		expect(p.stats.records).toBe(0);
-		expect(p.recent).toEqual([]);
-	});
-
-	it('anchors the newest date on every accepted report, a genus too (CODEX1 round 3)', async () => {
-		const fake = fakeSos({
-			records: [
-				makeSosRecord({ 'event.plainStartDate': '2026-04-01' }),
-				makeSosRecord({ 'event.plainStartDate': '2026-05-28', 'taxon.id': 6006001, 'taxon.scientificName': 'Anser fabalis/serrirostris', 'taxon.taxonRank': 'speciesAggregate' })
-			]
-		});
-		const { agg } = await readCounty(sos(fake), 'SE-F', 6, WINDOW, progress(), signal());
-		const p = agg.payload();
-		expect(p.stats.recentTo).toBe('2026-05-28');
-		// The April species report is older than the last 14 days with data: not "latest".
-		expect(p.recent).toEqual([]);
-	});
-
-	it('anchors latest reports to the newest report, not to today (CODEX1 R4)', async () => {
-		// A county whose newest report is weeks before the load's last day.
-		const quiet = jonkopingRecords().filter((r) => (r.event as { plainStartDate: string }).plainStartDate < '2026-09-01');
-		quiet.push(makeSosRecord({ 'event.plainStartDate': '2026-09-01' }));
-		const fake = fakeSos({ records: quiet });
-		const { agg } = await readCounty(sos(fake), 'SE-F', 6, WINDOW, progress(), signal());
-		const p = agg.payload();
-		expect(p.stats.recentTo).toBe('2026-09-01');
-		expect(p.recent.map((r) => r.observed_on)).toContain('2026-09-01');
 	});
 
 	it('stops a cursor that repeats itself or never ends', async () => {
@@ -604,36 +612,25 @@ describe('reading a county', () => {
 	});
 });
 
-describe('latest reports at the 20,000 cap (CODEX1 round 2)', () => {
-	it('never lets unlistable (restricted) reports displace listable ones, nor count as cut', () => {
-		const agg = new CountyAggregate('SE-F', 'Jönköpings län', WINDOW, null, { sourceLabel: 'Artportalen', locale: 'sv', recentKeepDays: 14, strictRecent: true });
-		const base = compact({ 'event.plainStartDate': '2026-10-20' });
-		for (let i = 0; i < MAX_RECENT_ROWS; i++) agg.add({ ...base, id: String(100_000 + i), date: '2026-10-20' });
-		// Newer, but protected: no link.
-		for (let i = 0; i < 50; i++) agg.add({ ...base, id: String(900_000 + i), date: '2026-10-22', url: null, observers: [] });
-		const p = agg.payload();
-		expect(p.recent).toHaveLength(MAX_RECENT_ROWS);
-		expect(p.recent.every((r) => r.observed_on === '2026-10-20')).toBe(true);
-		expect(p.diagnostics.find((d) => d.code === 'recent_truncated')).toBeUndefined();
-		expect(p.diagnostics.find((d) => d.code === 'recent_without_link')?.count).toBe(50);
-		// One more listable report: now one is cut.
-		agg.add({ ...base, id: '999999', date: '2026-10-21' });
-		const q = agg.payload();
-		expect(q.recent[0].observed_on).toBe('2026-10-21');
-		expect(q.diagnostics.find((d) => d.code === 'recent_truncated')?.count).toBe(1);
-	});
-});
-
-describe('truncation survives a long diagnostics list (CODEX1 round 3)', () => {
-	it('reports the cut in stats even when 500+ other notes outrank it', () => {
-		const agg = new CountyAggregate('SE-F', 'Jönköpings län', WINDOW, null, { sourceLabel: 'Artportalen', locale: 'sv', recentKeepDays: 14, strictRecent: true });
-		const base = compact({ 'event.plainStartDate': '2026-10-20' });
-		for (let i = 0; i <= MAX_RECENT_ROWS; i++) agg.add({ ...base, id: String(200_000 + i), date: '2026-10-20' });
-		for (let i = 0; i < 501; i++) for (let k = 0; k < 2; k++) agg.add({ ...base, id: `${300_000 + i * 2 + k}`, date: '2026-09-01', taxon: null, otherName: `Genus${i}` });
-		const p = agg.payload();
-		expect(p.diagnostics).toHaveLength(500);
-		expect(p.diagnostics.find((d) => d.code === 'recent_truncated')).toBeUndefined();
-		expect(p.stats.recentTruncated).toBe(1);
+describe('a taxon pair seen with and without a rank (td-bb214e, CODEX1 round 37)', () => {
+	it('stages the same species-level rank in either order, keeping per-sighting unkeyed', () => {
+		const ranked = compact({ 'event.plainStartDate': '2026-04-10' });
+		const unranked = { ...ranked, id: '777', taxon: null, otherName: ranked.taxon!.canonical };
+		for (const order of [
+			[unranked, ranked],
+			[ranked, unranked]
+		]) {
+			const rows: RecordRow[] = [];
+			const agg = new CountyAggregate('SE-F', 'Jönköpings län', WINDOW, (row) => rows.push(row), { sourceLabel: 'Artportalen', locale: 'sv' });
+			for (const r of order) agg.add(r);
+			const p = agg.payload();
+			expect(rows).toHaveLength(2);
+			const t = p.taxa.filter((x) => x.upstream_taxon_id === ranked.taxon!.id);
+			expect(t).toHaveLength(1);
+			expect(t[0].rank).toBe(ranked.taxon!.rank);
+			expect(p.stats.unkeyed).toBe(1);
+			expect(p.taxon_month.filter((x) => x.place_key === 'SE-F').reduce((a, x) => a + x.reports, 0)).toBe(1);
+		}
 	});
 });
 

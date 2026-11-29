@@ -3,6 +3,8 @@ interface SpeciesPageState {
   region: string | null;
   county: string | null;
   month: number;
+  /** td-bb214e: the species card's Latest window, already parsed; null = default. */
+  latest?: string | null;
 }
 
 /**
@@ -24,5 +26,6 @@ export function speciesPageHref(
   if (state.county && state.region && state.county.startsWith(`${state.region}-`)) {
     p.set("county", state.county);
   }
+  if (state.latest) p.set("latest", state.latest);
   return `?${p.toString()}`;
 }

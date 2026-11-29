@@ -43,15 +43,25 @@ export function shareText(reports: number, total: number): string | null {
 }
 
 /**
- * The selected month's caption, the one place the share appears:
- * "142 reports in June — 1.8% of all 7,890 bird reports in Nordland that month."
+ * The selected month's caption, the one place the share appears. td-bb214e:
+ * every branch speaks of the monthly counts, because Latest reports can list
+ * a report the counts couldn't identify to species (a rank-less sighting).
+ * "The monthly counts identify 142 of the 7,890 bird reports in Nordland in
+ * June as Eurasian Blackbird (1.8%)."
  */
-export function monthCaption(reports: number, total: number, month: number, regionName: string): string {
+export function monthCaption(reports: number, total: number, month: number, regionName: string, speciesName: string): string {
 	const name = MONTH_LONG[month - 1];
-	const head = `${reportsText(reports)} in ${name}`;
 	const share = shareText(reports, total);
-	if (share === null) return `${head} — share unavailable (no bird reports counted in ${regionName} that month).`;
-	return `${head} — ${share} of all ${total.toLocaleString('en-US')} bird reports in ${regionName} that month.`;
+	if (share === null) return `No bird reports were counted in ${regionName} in ${name}, so no share is available.`;
+	const totalText = total.toLocaleString('en-US');
+	if (reports === 0) {
+		return total === 1
+			? `The 1 bird report counted in ${regionName} in ${name} was not identified as ${speciesName} (0.0%).`
+			: `Of the ${totalText} bird reports counted in ${regionName} in ${name}, none were identified as ${speciesName} (0.0%).`;
+	}
+	return total === 1
+		? `The monthly counts identify the 1 bird report in ${regionName} in ${name} as ${speciesName} (${share}).`
+		: `The monthly counts identify ${reports.toLocaleString('en-US')} of the ${totalText} bird reports in ${regionName} in ${name} as ${speciesName} (${share}).`;
 }
 
 /** The busiest months by report count, most first (ties keep calendar order). */
@@ -79,15 +89,70 @@ export function externalRegionHref(regionCode: string): string {
 	return `/forecast/data#${externalRegionId(regionCode)}`;
 }
 
-/** "Mon 27 Oct" for a YYYY-MM-DD date, without time-zone drift. */
+/**
+ * "Tue, Oct 27, 2026" for a YYYY-MM-DD date, without time-zone drift.
+ * td-bb214e: with the year, because "10 newest" can span a load's whole window.
+ */
 export function reportDate(isoDate: string): string {
 	const [y, m, d] = isoDate.split('-').map(Number);
 	return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
 		weekday: 'short',
 		day: 'numeric',
 		month: 'short',
+		year: 'numeric',
 		timeZone: 'UTC'
 	});
+}
+
+/** "Nov 25, 2026" for a YYYY-MM-DD day, in UTC (the attribution's format). */
+export function dayLabel(isoDate: string): string {
+	return new Date(`${isoDate}T00:00:00Z`).toLocaleDateString('en-US', {
+		day: 'numeric',
+		month: 'short',
+		year: 'numeric',
+		timeZone: 'UTC'
+	});
+}
+
+/** What the species card's Latest reports block says above its rows (td-bb214e). */
+export interface LatestCaptionInput {
+	/** The window in effect: "newest", or its days. */
+	choice: 'newest' | number;
+	/** Rows listed. */
+	shown: number;
+	/** Reports in the window, all of them (day windows only). */
+	total: number;
+	regionName: string;
+	/** The coverage end, YYYY-MM-DD; null when coverage is invalid (newest only). */
+	end: string | null;
+	/** For an omitted `through`: which day the end came from. */
+	basis: 'retrieved' | 'loaded' | null;
+	/** The window's first day when the load doesn't reach back the chosen days, else null. */
+	partialFrom: string | null;
+}
+
+const CAVEAT = "That isn't proof it wasn't there.";
+
+export function latestCaption(i: LatestCaptionInput): string {
+	if (i.choice === 'newest' || i.end === null) {
+		const where = `stored when ${i.regionName} was loaded`;
+		if (i.shown === 0) return `No reports of it ${where}. ${CAVEAT}`;
+		if (i.shown === 1) return `The one report ${where}.`;
+		if (i.shown < 10) return `All ${i.shown} reports ${where}, newest first.`;
+		return `The ${i.shown} newest of all reports ${where}.`;
+	}
+	const d = i.choice;
+	const to = `${dayLabel(i.end)}${i.basis === 'retrieved' ? ' (UTC day retrieved)' : i.basis === 'loaded' ? ' (UTC day loaded)' : ''}`;
+	if (i.partialFrom) {
+		const span = `from ${dayLabel(i.partialFrom)} to ${to}, the reports stored; the load doesn't reach back ${d} days.`;
+		if (i.total === 0) return `No reports of it ${span} ${CAVEAT}`;
+		if (i.total > i.shown) return `Showing the newest ${i.shown} of ${reportsText(i.total)} ${span}`;
+		return `${reportsText(i.total)} ${span}`;
+	}
+	const span = `in the last ${d} days up to ${to}`;
+	if (i.total === 0) return `No reports of it ${span}. ${CAVEAT}`;
+	if (i.total > i.shown) return `Showing the newest ${i.shown} of ${reportsText(i.total)} ${span}.`;
+	return i.total === 1 ? `${reportsText(1)} ${span}.` : `${reportsText(i.total)} ${span}, newest first.`;
 }
 
 /** The trip planner prefilled at a place (trips/plan reads these params). */
@@ -147,4 +212,33 @@ interface PlaceFigures {
 export function rankPlaces<T extends PlaceFigures>(rows: readonly T[], byMonth: boolean, needsOnly: boolean, locale: string): T[] {
 	const key = (r: T) => (byMonth ? (needsOnly ? r.monthNeeds : r.monthSpecies) : needsOnly ? r.needs : r.species);
 	return [...rows].sort((a, b) => key(b) - key(a) || a.name.localeCompare(b.name, locale));
+}
+
+/**
+ * td-bb214e: sources whose report has no sighting link only because the
+ * connector withheld its details (Artportalen's blurred or protected
+ * reports, plan [C1-5]). For any other source a missing link proves nothing.
+ */
+export const NO_LINK_MEANS_RESTRICTED: ReadonlySet<string> = new Set(['artportalen']);
+
+/** The line a link-less Latest report shows in place of "Sighting ↗". */
+export function restrictedLabel(sourceId: string, sourceName: string): string {
+	return NO_LINK_MEANS_RESTRICTED.has(sourceId)
+		? `Exact location and sighting link withheld by ${sourceName}`
+		: 'No sighting link available';
+}
+
+/**
+ * td-bb214e: a load's report count in Admin → Sources. A release-1 result
+ * has `records` and no `recent`; an older one stored every kind, 0 by
+ * default, so `records: 0, recent: 2` is an older load that kept 2 recent
+ * reports and no records.
+ */
+export function loadReportCountText(counts: Readonly<Record<string, number | undefined>>): string {
+	const recent = counts.recent ?? 0;
+	const records = counts.records;
+	const recentText = `${recent.toLocaleString('en-US')} recent report${recent === 1 ? '' : 's'}`;
+	if (recent > 0 && !records) return recentText;
+	if (records !== undefined) return reportsText(records);
+	return recentText;
 }

@@ -22,6 +22,7 @@
   import { jobsPoll } from "$lib/job-poll.svelte";
   import { jobPresentationText } from "$lib/job-presentation";
   import { countryOf, regionLevel } from "$lib/region-code";
+  import { normalizeLatestParam, latestParam, type LatestChoice } from "$lib/time-windows";
   import type { ActionData, PageData } from "./$types";
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -37,9 +38,44 @@
   );
   let countryReady = $state(false);
   onMount(() => { countryReady = true; });
+  /**
+   * td-bb214e: the page's own parameters, normalized: every action selector
+   * (a key starting with "/", left in the address by a no-JS POST) removed,
+   * and `latest` written as parsed (deleted for the default or a bad value).
+   * Every link, return URL, GET form and POST action is built from this.
+   */
+  function contentParams(): URLSearchParams {
+    const p = new URLSearchParams();
+    for (const [k, v] of page.url.searchParams) if (!k.startsWith("/")) p.append(k, v);
+    return normalizeLatestParam(p);
+  }
+  function contentSearch(): string {
+    const s = contentParams().toString();
+    return s ? `?${s}` : "";
+  }
+  /** A same-page POST that keeps the page's parameters: `?{params}&/{name}`. */
+  function actionHref(name: string): string {
+    const s = contentParams().toString();
+    return s ? `?${s}&/${name}` : `?/${name}`;
+  }
+  function latestHref(choice: LatestChoice): string {
+    const p = contentParams();
+    const v = latestParam(choice);
+    if (v === null) p.delete("latest");
+    else p.set("latest", v);
+    return `?${p.toString()}`;
+  }
+  /** The Window form's hidden inputs: every content parameter but `latest`. */
+  const latestFormParams = $derived.by((): [string, string][] => {
+    void page.url.search;
+    return [...contentParams()].filter(([k]) => k !== "latest");
+  });
+  /** This page's own URL for return links and breadcrumbs. */
+  const selfHref = $derived(page.url.pathname + contentSearch() + page.url.hash);
+
   function chooseCountry(code: string) {
     if (!code || code === data.country) return;
-    const params = new URLSearchParams(page.url.searchParams);
+    const params = contentParams();
     params.set("country", code);
     params.delete("region");
     params.delete("county");
@@ -134,6 +170,7 @@
     region: data.region?.code ?? null,
     county: data.county?.code ?? null,
     month: data.month,
+    latest: data.latest,
   });
   function changeSpeciesHref(): string {
     return speciesPageHref(pageState);
@@ -149,6 +186,7 @@
     p.set("month", String(data.month));
     if (countyCode) p.set("county", countyCode);
     if (hs) p.set("hs", String(hs));
+    if (data.latest) p.set("latest", data.latest);
     // Jump to the hotspot section — it renders below the county list, and
     // without the anchor a "Hotspots" click looks like a dead link.
     return `?${p.toString()}${countyCode ? "#county-hotspots" : ""}`;
@@ -166,7 +204,7 @@
 
   /** This page with another month chosen; every other parameter kept. */
   function externalMonthHref(m: number): string {
-    const p = new URLSearchParams(page.url.searchParams);
+    const p = contentParams();
     p.set("month", String(m));
     return `?${p.toString()}`;
   }
@@ -242,11 +280,11 @@
 </svelte:head>
 
 <div class="page">
-  <PathNavigation accountId={data.accountId} label={data.taxon ? `Where to find ${data.taxon.com_name}` : "Species forecast"} href={page.url.pathname + page.url.search + page.url.hash} fallbackHref="/forecast" fallbackLabel="Forecast" hasExplicitSource={data.crumbs.length > 0} />
+  <PathNavigation accountId={data.accountId} label={data.taxon ? `Where to find ${data.taxon.com_name}` : "Species forecast"} href={selfHref} fallbackHref="/forecast" fallbackLabel="Forecast" hasExplicitSource={data.crumbs.length > 0} />
   <h1>Species forecast</h1>
   <ForecastTabs
     mode="species"
-    params={page.url.search.slice(1)}
+    params={contentSearch().slice(1)}
     month={data.month}
   />
   <p class="intro">
@@ -317,6 +355,7 @@
       {#if data.county && data.region && data.county.code.startsWith(`${data.region.code}-`)}
         <input type="hidden" name="county" value={data.county.code} />
       {/if}
+      {#if data.latest}<input type="hidden" name="latest" value={data.latest} />{/if}
       <div class="row">
         <button type="submit">{data.taxon ? "View" : "Search"}</button>
       </div>
@@ -420,7 +459,7 @@
           {#if data.hasLogin}
             <form
               method="POST"
-              action="?/loadState"
+              action={actionHref("loadState")}
               use:enhance={() => {
                 loading = true;
                 return async ({ update }) => {
@@ -462,7 +501,7 @@
         {:else}
           <form
             method="POST"
-            action="?/loadState"
+            action={actionHref("loadState")}
             use:enhance={() => {
               loading = true;
               return async ({ update }) => {
@@ -503,6 +542,9 @@
         regionName={data.region.name}
         canLoad={!data.isViewer}
         monthHref={externalMonthHref}
+        {latestHref}
+        formParams={latestFormParams}
+        {actionHref}
         result={form && ("externalQueued" in form || "externalError" in form) ? form : null}
       />
     {:else if data.externalCountry && data.externalCountry.length > 0}
@@ -512,6 +554,7 @@
           summaries={data.externalCountry}
           speciesCode={data.taxon.species_code}
           speciesName={data.taxon.com_name}
+          latest={data.latest}
         />
       </section>
     {/if}
@@ -525,6 +568,7 @@
           {#if data.county}
             <input type="hidden" name="county" value={data.county.code} />
           {/if}
+          {#if data.latest}<input type="hidden" name="latest" value={data.latest} />{/if}
           <span class="label">Month</span>
           <MonthPicker value={data.month} />
         </form>
@@ -576,7 +620,7 @@
             {#if data.hasLogin}
               <form
                 method="POST"
-                action="?/analyzeCounties"
+                action={actionHref("analyzeCounties")}
                 use:enhance={() => {
                   loading = true;
                   return async ({ update }) => {
@@ -768,7 +812,7 @@
           {#if data.hasLogin}
             <form
               method="POST"
-              action="?/loadHotspots"
+              action={actionHref("loadHotspots")}
               use:enhance={() => {
                 loading = true;
                 return async ({ update }) => {
@@ -815,7 +859,7 @@
                   {@const sel = ch.selected.find((s) => s.locId === h.code)}
                   <li>
                     <div class="sp">
-                      <a class="name path-focus-target" id={`forecast-species-${encodeURIComponent(h.code)}`} href={withReturnTo(`/hotspots/${encodeURIComponent(h.code)}`,page.url.pathname + page.url.search + page.url.hash,undefined,data.taxon ? `Where to find ${data.taxon.com_name}` : 'Species forecast')} onclick={navigationAction(data.accountId,{label:h.name,originId:`forecast-species-${encodeURIComponent(h.code)}`})}
+                      <a class="name path-focus-target" id={`forecast-species-${encodeURIComponent(h.code)}`} href={withReturnTo(`/hotspots/${encodeURIComponent(h.code)}`,selfHref,undefined,data.taxon ? `Where to find ${data.taxon.com_name}` : 'Species forecast')} onclick={navigationAction(data.accountId,{label:h.name,originId:`forecast-species-${encodeURIComponent(h.code)}`})}
                         >{h.name}</a
                       >
                       <span class="freq"
@@ -853,7 +897,7 @@
                     {@const sel = ch.selected.find((s) => s.locId === h.code)}
                     <li>
                       <div class="sp">
-                        <a class="name path-focus-target" id={`forecast-species-low-${encodeURIComponent(h.code)}`} href={withReturnTo(`/hotspots/${encodeURIComponent(h.code)}`,page.url.pathname + page.url.search + page.url.hash,undefined,data.taxon ? `Where to find ${data.taxon.com_name}` : 'Species forecast')} onclick={navigationAction(data.accountId,{label:h.name,originId:`forecast-species-low-${encodeURIComponent(h.code)}`})}
+                        <a class="name path-focus-target" id={`forecast-species-low-${encodeURIComponent(h.code)}`} href={withReturnTo(`/hotspots/${encodeURIComponent(h.code)}`,selfHref,undefined,data.taxon ? `Where to find ${data.taxon.com_name}` : 'Species forecast')} onclick={navigationAction(data.accountId,{label:h.name,originId:`forecast-species-low-${encodeURIComponent(h.code)}`})}
                         >{h.name}</a
                       >
                         <span class="freq"

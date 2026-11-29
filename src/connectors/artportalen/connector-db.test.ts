@@ -4,6 +4,7 @@
  * birds_test under a throwaway source `xs-<run>` that only this file touches.
  * Nothing eBird-side may change.
  */
+import { closeSync, openSync, writeSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadTestEnv, requireTestDb } from '$server/testing/test-env';
 import { query, withTransaction } from '$lib/db';
@@ -145,7 +146,9 @@ describe('Sweden connector → real ingest API → birds_test', () => {
 			[loadId]
 		)).rows[0];
 		expect(row).toMatchObject({ status: 'done', window_start: '2025-10-01', window_end: '2026-09-30' });
-		expect(row.source_snapshot).toMatchObject({ api: 'sos-v1', county: 6, recent_from: '2026-09-30', recent_to: '2026-10-08', recent_truncated: 0 });
+		expect(row.source_snapshot).toMatchObject({ api: 'sos-v1', county: 6, through: '2026-10-23' });
+		// td-bb214e: no 14-day latest-reports span any more.
+		expect(Object.keys(row.source_snapshot).filter((k) => k.startsWith('recent_'))).toEqual([]);
 
 		const places = await query<{ place_key: string; upstream_place_id: string | null }>(
 			`SELECT place_key, upstream_place_id FROM external_places WHERE source_id = $1 ORDER BY place_key`,
@@ -184,6 +187,34 @@ describe('Sweden connector → real ingest API → birds_test', () => {
 		const state = (await externalSourcesForRegion(REGION)).find((s) => s.source.id === SRC)!;
 		expect(state).toMatchObject({ queueable: true, source: { locale: 'sv' } });
 		expect(state.published?.windowEnd).toBe('2026-09-30');
+	});
+
+	it('a record spool that loses its last line fails the load as retryable and never finishes (td-bb214e)', async () => {
+		const loadId = await queue();
+		const c = connector();
+		const load = await c.ingest.claim(`xs-claim-spool-${RUN}`, new AbortController().signal);
+		const logs: { event: string; fields?: Record<string, unknown> }[] = [];
+		const cut = ((fd: number, buf: Buffer, off = 0, len = buf.length - off) => {
+			writeSync(fd, buf, off, len - 9);
+			return len;
+		}) as unknown as typeof writeSync;
+		const outcome = await runLoad(
+			{
+				sos: c.sos,
+				ingest: c.ingest,
+				log: (event, fields) => void logs.push({ event, fields }),
+				now: () => TODAY,
+				spoolIo: { open: (p: string) => openSync(p, 'w', 0o600), write: cut, close: closeSync }
+			},
+			load!,
+			new AbortController().signal
+		);
+		expect(outcome).toBe('failed');
+		expect(logs.find((l) => l.event === 'load_failed')?.fields).toMatchObject({ retryable: true, error: expect.stringMatching(/record spool/) });
+		expect(logs.some((l) => l.event === 'load_done')).toBe(false);
+		const st = (await query<{ status: string }>(`SELECT status FROM external_loads WHERE id = $1`, [loadId])).rows[0];
+		expect(st.status).toBe('queued');
+		expect((await query(`SELECT 1 FROM external_records WHERE source_id = $1`, [SRC])).rowCount).toBe(0);
 	});
 
 	it('refuses to queue a county that is not open for loading, and says so to every reader', async () => {

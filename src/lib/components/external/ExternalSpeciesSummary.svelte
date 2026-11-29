@@ -14,17 +14,22 @@
 		summaries,
 		speciesCode,
 		speciesName,
-		emptyText = null
+		emptyText = null,
+		latest = null
 	}: {
 		summaries: ExternalSpeciesSummary[];
 		speciesCode: string;
 		speciesName: string;
 		/** Shown when no source has a report of it; nothing renders when null. */
 		emptyText?: string | null;
+		/** td-bb214e: the species card's Latest window to carry into a region's link (null = default). */
+		latest?: string | null;
 	} = $props();
 
 	const regionHref = (code: string) =>
-		`/forecast/species?species=${encodeURIComponent(speciesCode)}&region=${encodeURIComponent(code)}`;
+		`/forecast/species?species=${encodeURIComponent(speciesCode)}&region=${encodeURIComponent(code)}${
+			latest ? `&latest=${encodeURIComponent(latest)}` : ''
+		}`;
 </script>
 
 {#if summaries.length === 0}

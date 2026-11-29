@@ -91,7 +91,9 @@ export async function readSlice(
 		for (const [id, r] of byId) {
 			if (r === 'undated' || r.date < q.from || r.date > q.to) {
 				throw new ArtskartError(
-					`Artskart county ${q.county} ${q.from}–${q.to}: record ${id} has ${r === 'undated' ? 'no readable date' : `the date ${r.date}`}; not publishing a month that would lose it`,
+					// td-bb214e (CODEX1 code review round 5 F1): failure reasons reach the
+					// card, so they never carry a record id.
+					`Artskart county ${q.county} ${q.from}–${q.to}: a record has ${r === 'undated' ? 'no readable date' : `the date ${r.date}`}; not publishing a month that would lose it`,
 					true
 				);
 			}
@@ -126,7 +128,7 @@ export async function readCounty(
 			for (const r of slice.records) {
 				if (seen.has(r.id)) {
 					moved = true;
-					why = `record ${r.id} turned up in two months`;
+					why = 'a record turned up in two months';
 					break;
 				}
 				seen.add(r.id);

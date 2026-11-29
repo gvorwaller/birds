@@ -13,16 +13,7 @@
  * status. A municipality's location is the median of its window records'
  * coordinates: where its reports are, not its geographic centre.
  */
-import {
-	LOCALITIES_PER_PLACE,
-	MAX_RECENT_ROWS,
-	OBSERVERS_PER_PLACE,
-	PIN_MAX_UNCERTAINTY_M,
-	PIN_RADIUS_M,
-	PIN_SHARE,
-	RECENT_DAYS,
-	RECENT_KEEP_DAYS
-} from './limits';
+import { LOCALITIES_PER_PLACE, OBSERVERS_PER_PLACE, PIN_MAX_UNCERTAINTY_M, PIN_RADIUS_M, PIN_SHARE } from './limits';
 import { addDays } from './months';
 import type { CompactRecord, Taxon } from './records';
 import type {
@@ -30,7 +21,6 @@ import type {
 	LocalityRow,
 	ObserverRow,
 	PlaceRow,
-	RecentRow,
 	RecordRow,
 	TaxonMonthRow,
 	TaxonRow,
@@ -45,7 +35,7 @@ export { addDays };
 export interface Window {
 	start: string;
 	end: string;
-	/** The last day fetched (today): recent reports may run past the window. */
+	/** The last day fetched (today): records may run past the window. */
 	through: string;
 }
 
@@ -100,7 +90,6 @@ export interface RegionPayload {
 	totals: TotalsRow[];
 	taxon_month: TaxonMonthRow[];
 	localities: LocalityRow[];
-	recent: RecentRow[];
 	diagnostics: DiagnosticRow[];
 	observers: ObserverRow[];
 	taxa: TaxonRow[];
@@ -111,10 +100,6 @@ export interface RegionPayload {
 		municipalities: number;
 		taxa: number;
 		observers: number;
-		recentFrom: string | null;
-		recentTo: string | null;
-		/** Listable recent reports left out by the cap. */
-		recentTruncated: number;
 		/** Records sent to the sink (the window and the days after it). */
 		recordRows: number;
 	};
@@ -130,27 +115,6 @@ export interface AggregateOptions {
 	 * what Norway's loads were built with.
 	 */
 	locale?: string;
-	/**
-	 * How far back from the newest report seen so far a recent candidate is
-	 * kept (default RECENT_KEEP_DAYS, 60: Norway's rule, unchanged). Months are
-	 * read oldest first, so the newest date only grows and a candidate older
-	 * than the final "last RECENT_DAYS days with data" can be dropped as soon
-	 * as it falls out of this window. Sweden keeps RECENT_DAYS: with 60, a busy
-	 * spring held two months of reports at once and Stockholm's 12-month read
-	 * ran out of a 320 MB heap (td-99eebf). Anchored to the newest REPORT, not
-	 * today, so a county whose newest report is weeks old still gets its
-	 * latest reports (CODEX1 R4).
-	 */
-	recentKeepDays?: number;
-	/**
-	 * Sweden's stricter latest-reports rules (td-99eebf, CODEX1 rounds 2–3),
-	 * off for Norway so its published rows stay exactly as before (parity
-	 * test): the "newest" anchor moves with every accepted report, a genus or
-	 * a protected one too, not only a listable species; and only reports with
-	 * a link are counted against the 20,000 cap, so an unlistable one never
-	 * displaces a listable one.
-	 */
-	strictRecent?: boolean;
 }
 
 export class CountyAggregate {
@@ -162,12 +126,6 @@ export class CountyAggregate {
 	/** Every taxon a record carries, keyed by id and name. */
 	private readonly taxonRows = new Map<string, TaxonRow>();
 	private recordRows = 0;
-	/** Recent candidates: records within RECENT_KEEP_DAYS of the newest date seen. */
-	private recent: { r: CompactRecord; place: string }[] = [];
-	private newest = '';
-	private pruneAt: number;
-	/** Candidates held before a prune: 4× the cap (Norway), 2× with recentKeepDays (Sweden, td-99eebf: heap). */
-	private readonly pruneFloor: number;
 	readonly stats = { records: 0, noMunicipality: 0, outsideDates: 0 };
 
 	constructor(
@@ -179,8 +137,6 @@ export class CountyAggregate {
 	) {
 		if (!regionName) throw new Error(`No county name for ${regionCode}`);
 		this.region = newPlace(regionName);
-		this.pruneFloor = (opts.recentKeepDays === undefined ? 4 : 2) * MAX_RECENT_ROWS;
-		this.pruneAt = this.pruneFloor;
 	}
 
 	note(code: string, detail: string, count: number): void {
@@ -217,8 +173,6 @@ export class CountyAggregate {
 			if (!muni) this.places.set(place, (muni = newPlace(r.municipality)));
 			if (!muni.upstreamId && r.municipalityId) muni.upstreamId = r.municipalityId;
 		}
-		if (this.opts.strictRecent && r.date > this.newest) this.newest = r.date;
-		if (taxon) this.keepRecent(recentFields(r, taxon), place);
 		this.sendRecord(r, taxon, place);
 		if (r.date > this.window.end) return;
 
@@ -286,6 +240,14 @@ export class CountyAggregate {
 				red_list_url: r.redListUrl
 			});
 		} else {
+			// td-bb214e: explicit species-level evidence upgrades a pair first
+			// seen without a rank (an Artportalen sighting classified on its own),
+			// so the staged rank never depends on the input order. A
+			// species-level row is never downgraded.
+			if (known.rank === 'OTHER' && taxon) {
+				known.rank = taxon.rank;
+				known.raw_name = taxon.raw;
+			}
 			known.local_name ??= r.localName;
 			known.red_list ??= r.redList;
 			known.red_list_url ??= r.redListUrl;
@@ -315,75 +277,9 @@ export class CountyAggregate {
 		});
 	}
 
-	private keepRecent(r: CompactRecord, place: string): void {
-		if (r.date > this.newest) this.newest = r.date;
-		const cutoff = addDays(this.newest, -(this.opts.recentKeepDays ?? RECENT_KEEP_DAYS));
-		if (r.date < cutoff) return;
-		this.recent.push({ r, place });
-		// Prune only after the list doubles, so a long run of candidates that
-		// all stay within the cutoff doesn't re-filter on every record.
-		if (this.recent.length > this.pruneAt) {
-			this.recent = this.recent.filter((x) => x.r.date >= cutoff);
-			this.pruneAt = Math.max(this.pruneFloor, 2 * this.recent.length);
-		}
-	}
-
 	payload(): RegionPayload {
 		const region = this.regionCode;
 		const all: [string, PlaceAcc][] = [[region, this.region], ...[...this.places.entries()].sort((a, b) => a[0].localeCompare(b[0]))];
-
-		// Recent reports: the last RECENT_DAYS days that have data in this county.
-		const from = this.newest ? addDays(this.newest, -(RECENT_DAYS - 1)) : '';
-		const inWindow = this.recent.filter((c) => c.r.date >= from);
-		const byDate = (a: { r: CompactRecord }, b: { r: CompactRecord }) => b.r.date.localeCompare(a.r.date) || a.r.id.localeCompare(b.r.id);
-		let kept: typeof inWindow;
-		let recentTruncated: number;
-		if (this.opts.strictRecent) {
-			// Sweden: listable reports are chosen BEFORE the cap, and the cut
-			// counts listable reports only.
-			this.note('recent_without_link', 'recent reports with no sighting number', inWindow.filter((c) => !c.r.url).length);
-			const listable = inWindow.filter((c) => c.r.url).sort(byDate);
-			recentTruncated = Math.max(0, listable.length - MAX_RECENT_ROWS);
-			kept = listable.slice(0, MAX_RECENT_ROWS);
-		} else {
-			// Norway, as before: the cap first, then reports without a link dropped.
-			const window = inWindow.sort(byDate);
-			recentTruncated = Math.max(0, window.length - MAX_RECENT_ROWS);
-			kept = [];
-			for (const c of window.slice(0, MAX_RECENT_ROWS)) {
-				if (c.r.url) kept.push(c);
-				else this.note('recent_without_link', 'recent reports with no sighting number', 1);
-			}
-		}
-		// Kept in stats too: the diagnostics list is cut at 500 (CODEX1 round 3).
-		this.note('recent_truncated', `kept the newest ${MAX_RECENT_ROWS}`, recentTruncated);
-		const recent: RecentRow[] = [];
-		for (const { r, place } of kept) {
-			recent.push({
-				upstream_record_id: r.id,
-				place_key: place,
-				upstream_taxon_id: r.taxon!.id,
-				canonical_name: r.taxon!.canonical,
-				observed_on: r.date,
-				count: r.count,
-				locality: r.locality ?? r.municipality ?? this.region.name,
-				lat: r.lat,
-				lon: r.lon,
-				uncertainty_m: r.uncertainty,
-				generalized: false,
-				// Listable rows only (filtered above), so the link is there.
-				record_url: r.url!,
-				observer: partyText(r.observers)
-			});
-		}
-		// A place that only has recent rows still needs its place and total rows.
-		for (const row of recent) {
-			if (row.place_key === region || this.places.has(row.place_key)) continue;
-			const name = row.place_key.slice(region.length + 1);
-			const acc = newPlace(name);
-			this.places.set(row.place_key, acc);
-			all.push([row.place_key, acc]);
-		}
 
 		const places: PlaceRow[] = [];
 		const totals: TotalsRow[] = [];
@@ -440,7 +336,6 @@ export class CountyAggregate {
 			totals,
 			taxon_month: taxonMonth,
 			localities,
-			recent,
 			diagnostics: diagnostics.slice(0, 500),
 			observers,
 			taxa: [...this.taxonRows.values()].sort(
@@ -453,38 +348,10 @@ export class CountyAggregate {
 				municipalities: places.length - 1,
 				taxa: this.region.taxa.size,
 				observers: this.region.observers.size,
-				recentFrom: from || null,
-				recentTo: this.newest || null,
-				recentTruncated,
 				recordRows: this.recordRows
 			}
 		};
 	}
-}
-
-/**
- * A recent candidate keeps only what "Latest reports" shows: up to 80,000
- * candidates are held before a prune, and a full record carries notes,
- * photos and the rest (a live Nordland read peaked at 216 MB heap with full
- * records as candidates, against 122 MB before td-769300).
- */
-function recentFields(r: CompactRecord, taxon: Taxon): CompactRecord {
-	return {
-		...r,
-		taxon,
-		localName: null,
-		redList: null,
-		redListUrl: null,
-		behaviour: [],
-		activity: null,
-		validation: null,
-		notes: null,
-		sex: null,
-		photos: null,
-		dataset: null,
-		modifiedAt: null,
-		otherName: null
-	};
 }
 
 /** Days out first, then species, then localities, then reports, then name. */
@@ -499,7 +366,11 @@ function rankObservers(m: Map<string, ObserverAcc>, locale: string | undefined):
 	);
 }
 
-/** "A, B, C" within 200 characters; names that don't fit become "+N". */
+/**
+ * "A, B, C" within 200 characters; names that don't fit become "+N". Since
+ * td-bb214e the app formats stored observers itself (reports.ts partyLabel);
+ * this stays as the reference its parity test compares against.
+ */
 export function partyText(names: string[]): string | null {
 	if (names.length === 0) return null;
 	const kept: string[] = [];

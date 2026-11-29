@@ -26,6 +26,7 @@ import { returnTrail } from "$lib/return-link";
 import { externalSpeciesInRegion, externalSpeciesSummary } from "$server/external-sources/reports";
 import { queueExternalLoadAction } from "$server/external-sources/queue-action";
 import { streamed, type Streamed } from "$lib/streamed";
+import { latestParam, parseLatestChoice } from "$lib/time-windows";
 import {
   parseRegionCode,
   isCountry,
@@ -83,6 +84,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   const monthParam = parseMonth(url.searchParams.get("month"));
   const countyParam = (url.searchParams.get("county") ?? "").trim();
   const hotspotLimit = parseHotspotLimit(url.searchParams.get("hs"));
+  // td-bb214e: the species card's Latest reports window (default "10 newest").
+  const latestChoice = parseLatestChoice(url.searchParams.get("latest"));
 
   const apiKey = await getEbirdApiKey(userId);
   const credsRow = await query<{ login_set: boolean }>(
@@ -245,6 +248,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
           taxon.species_code,
           monthParam ?? forecast?.best?.month ?? null,
           calendarMonth(),
+          latestChoice,
         )
       : null;
   const externalCountry =
@@ -491,6 +495,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     countyHotspots,
     externalCards: external?.cards ?? null,
     externalCountry,
+    latest: latestParam(latestChoice),
     hasApiKey: !!apiKey,
     hasLogin,
     isViewer,

@@ -12,6 +12,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadTestEnv, requireTestDb } from '$server/testing/test-env';
+import { latestCaption } from '$lib/external-reports';
 import { query, withReadSnapshot } from '$lib/db';
 import {
 	_readOverview,
@@ -40,6 +41,8 @@ const P = (name: string) => `${R}:${name}`;
 
 let userId = 0;
 const loads: Record<string, string> = {};
+/** Sources this run created; cleanup and residue checks touch only these (CODEX1 code review round 11 F1). */
+const owned: string[] = [];
 
 async function addSource(id: string, opts: { observers: boolean; active: boolean }) {
 	await query(
@@ -51,13 +54,14 @@ async function addSource(id: string, opts: { observers: boolean; active: boolean
 		         'https://example.org/area/{upstream_key}', 'nb')`,
 		[id, `Test ${id}`, opts.observers, opts.active]
 	);
+	owned.push(id);
 }
 
 async function addLoad(source: string, region: string, status: string, extra: { failedAgo?: string } = {}) {
 	const r = await query<{ id: string }>(
 		`INSERT INTO external_loads (source_id, region_code, requested_by, status, max_attempts, window_months,
 		                             window_start, window_end, retrieved_at, finished_at, error, progress,
-		                             lease_token, lease_expires_at)
+		                             lease_token, lease_expires_at, source_snapshot, pins_checked)
 		 VALUES ($1, $2, $3, $4, 3, 24,
 		         CASE WHEN $4 = 'done' THEN DATE '2024-10-01' END, CASE WHEN $4 = 'done' THEN DATE '2026-09-30' END,
 		         CASE WHEN $4 = 'done' THEN now() - interval '1 hour' END,
@@ -66,7 +70,10 @@ async function addLoad(source: string, region: string, status: string, extra: { 
 		         CASE WHEN $4 = 'failed' THEN 'Artskart answered 503' END,
 		         CASE WHEN $4 = 'leased' THEN '{"phase":"fetching","done":4,"total":30}'::jsonb END,
 		         CASE WHEN $4 = 'leased' THEN gen_random_uuid() END,
-		         CASE WHEN $4 = 'leased' THEN now() + interval '10 minutes' END)
+		         CASE WHEN $4 = 'leased' THEN now() + interval '10 minutes' END,
+		         -- td-bb214e: a fixed coverage end, so the day windows never depend on today.
+		         CASE WHEN $4 = 'done' THEN '{"through": "2026-10-23"}'::jsonb END,
+		         $4 = 'done')
 		 RETURNING id`,
 		[source, region, userId, status, extra.failedAgo ?? '0 minutes']
 	);
@@ -97,17 +104,31 @@ async function publish(source: string, load: string) {
 		   ($1, $3, $3, $4, 8, 7, $2)`,
 		[source, load, R, SP, P('Vefsn'), P('Bodø'), P('Nesna'), SP_NONE]
 	);
+	// td-bb214e: Latest reports reads every stored report through its source-wide taxon row.
 	await query(
-		`INSERT INTO external_recent_reports (source_id, region_code, upstream_record_id, place_key, upstream_taxon_id,
-		                                      canonical_name, species_code, observed_on, count, locality, lat, lon,
-		                                      uncertainty_m, generalized, record_url, observer, load_id) VALUES
-		   ($1, $3, 'r1', $4, 't1', 'Testus testus', $5, DATE '2026-10-20', 3, 'Skogsøy', 66.2, 13.0, 100, false,
-		    'https://example.org/sighting/1', 'Observer A, Observer B', $2),
-		   ($1, $3, 'r2', $4, 't1', 'Testus testus', $5, DATE '2026-10-22', NULL, 'Hidden place', 66.3, 13.1, 100, true,
-		    'https://example.org/sighting/2', 'Observer A', $2),
-		   ($1, $3, 'r3', $3, 't1', 'Testus testus', $5, DATE '2026-10-21', 1, 'Far fjell', 66.4, 13.2, 5000, false,
-		    'https://example.org/sighting/3', NULL, $2)`,
-		[source, load, R, P('Bodø'), SP]
+		`INSERT INTO external_taxa (source_id, upstream_taxon_id, canonical_name, raw_name, rank, species_code, match_reason, load_id) VALUES
+		   ($1, 't1', 'Testus testus', 'Testus testus', 'SPECIES', $3, 'scientific', $2),
+		   ($1, 't1s', 'Testus testus minor', 'Testus testus minor', 'SUBSPECIES', $3, 'subspecies', $2),
+		   ($1, 'tg', 'Testidae', 'Testidae', 'OTHER', NULL, 'not_species', $2)
+		 ON CONFLICT DO NOTHING`,
+		[source, load, SP]
+	);
+	await query(
+		`INSERT INTO external_records (source_id, region_code, upstream_record_id, place_key, upstream_taxon_id, canonical_name,
+		                               observed_on, count, locality, lat, lon, uncertainty_m, observers, behaviour, record_url, load_id) VALUES
+		   ($1, $3, 'r1', $4, 't1', 'Testus testus', DATE '2026-10-20', 3, 'Skogsøy', 66.2, 13.0, 100,
+		    ARRAY['Observer A', 'Observer B'], '{}', 'https://example.org/sighting/1', $2),
+		   ($1, $3, 'r2', $4, 't1', 'Testus testus', DATE '2026-10-22', NULL, 'SECRET spot', 66.3, 13.1, 100,
+		    ARRAY['Observer SECRET'], '{}', NULL, $2),
+		   ($1, $3, 'r3', $3, 't1', 'Testus testus', DATE '2026-10-21', 1, 'Far fjell', 66.4, 13.2, 5000,
+		    '{}', '{}', 'https://example.org/sighting/3', $2),
+		   ($1, $3, 'r4', $5, 't1s', 'Testus testus minor', DATE '2026-10-19', 2, 'Vassdal', NULL, NULL, NULL,
+		    '{}', '{}', 'https://example.org/sighting/4', $2),
+		   ($1, $3, 'r5', $3, 'tg', 'Testidae', DATE '2026-10-23', 1, 'Anywhere', NULL, NULL, NULL,
+		    '{}', '{}', 'https://example.org/sighting/5', $2),
+		   ($1, $3, 'r6', $6, 't1', 'Testus testus', DATE '2025-06-01', 1, 'Mosjøen', NULL, NULL, NULL,
+		    '{}', '{}', 'https://example.org/sighting/6', $2)`,
+		[source, load, R, P('Bodø'), P('Nesna'), P('Vefsn')]
 	);
 	await query(
 		`INSERT INTO external_top_observers (source_id, region_code, place_key, rank, observer, days, species, localities, reports, load_id)
@@ -118,6 +139,7 @@ async function publish(source: string, load: string) {
 
 async function cleanup() {
 	for (const table of [
+		'external_records',
 		'external_top_observers',
 		'external_recent_reports',
 		'external_top_localities',
@@ -127,11 +149,12 @@ async function cleanup() {
 		'external_unmatched',
 		'external_places'
 	]) {
-		await query(`DELETE FROM ${table} WHERE source_id = ANY($1::text[])`, [SOURCES]);
+		await query(`DELETE FROM ${table} WHERE source_id = ANY($1::text[])`, [owned]);
 	}
-	await query(`DELETE FROM external_loads WHERE source_id = ANY($1::text[])`, [SOURCES]);
-	await query(`DELETE FROM external_region_map WHERE source_id = ANY($1::text[])`, [SOURCES]);
-	await query(`DELETE FROM external_sources WHERE id = ANY($1::text[])`, [SOURCES]);
+	await query(`DELETE FROM external_taxa WHERE source_id = ANY($1::text[])`, [owned]);
+	await query(`DELETE FROM external_loads WHERE source_id = ANY($1::text[])`, [owned]);
+	await query(`DELETE FROM external_region_map WHERE source_id = ANY($1::text[])`, [owned]);
+	await query(`DELETE FROM external_sources WHERE id = ANY($1::text[])`, [owned]);
 }
 
 beforeAll(async () => {
@@ -170,8 +193,10 @@ afterAll(async () => {
 	const left = await query<{ n: string }>(
 		`SELECT (SELECT COUNT(*) FROM external_sources WHERE id = ANY($1::text[]))
 		      + (SELECT COUNT(*) FROM external_loads WHERE source_id = ANY($1::text[]))
-		      + (SELECT COUNT(*) FROM external_places WHERE source_id = ANY($1::text[])) AS n`,
-		[SOURCES]
+		      + (SELECT COUNT(*) FROM external_places WHERE source_id = ANY($1::text[]))
+		      + (SELECT COUNT(*) FROM external_records WHERE source_id = ANY($1::text[]))
+		      + (SELECT COUNT(*) FROM external_taxa WHERE source_id = ANY($1::text[])) AS n`,
+		[owned]
 	);
 	expect(Number(left.rows[0].n)).toBe(0);
 });
@@ -266,23 +291,214 @@ describe('externalSpeciesInRegion (species forecast card)', () => {
 		expect(c.places).toEqual([]);
 	});
 
-	it('gives coordinates only for precise, non-generalized reports, newest first', async () => {
+	it('lists every stored report of the species, newest first, with coordinates only for precise ones (td-bb214e)', async () => {
 		const c = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!;
-		expect(c.latest.map((r) => r.id)).toEqual(['r2', 'r3', 'r1']);
-		const byId = Object.fromEntries(c.latest.map((r) => [r.id, r]));
-		expect([byId.r1.lat, byId.r1.lon]).toEqual([66.2, 13.0]);
-		expect(byId.r1.place).toBe('Bodø');
-		expect(byId.r1.observer).toBe('Observer A, Observer B');
-		// Generalized by the source, and 5 km uncertain: name only.
-		expect([byId.r2.lat, byId.r3.lat]).toEqual([null, null]);
-		// Reported at county level: no municipality.
-		expect(byId.r3.place).toBeNull();
+		// The family report (r5) never matches; the subspecies one (r4) rolls up; r6 is a year older.
+		expect(c.latest.map((r) => r.observedOn)).toEqual(['2026-10-22', '2026-10-21', '2026-10-20', '2026-10-19', '2025-06-01']);
+		expect(c.latest.map((r) => r.id)).toEqual(['n0', 'n1', 'n2', 'n3', 'n4']);
+		const [r2, r3, r1, r4] = c.latest;
+		expect([r1.lat, r1.lon]).toEqual([66.2, 13.0]);
+		expect(r1).toMatchObject({ place: 'Bodø', observer: 'Observer A, Observer B', restricted: false, coarse: false, url: 'https://example.org/sighting/1' });
+		// 5 km uncertain: no point; reported at county level: no municipality.
+		expect(r3).toMatchObject({ lat: null, place: null, locality: 'Far fjell' });
+		expect(r4).toMatchObject({ locality: 'Vassdal', place: 'Nesna' });
+		// The link-less report leaves the server cut down to date, count and place.
+		expect(r2).toEqual({
+			id: 'n0',
+			observedOn: '2026-10-22',
+			count: null,
+			locality: null,
+			place: 'Bodø',
+			lat: null,
+			lon: null,
+			url: null,
+			observer: null,
+			restricted: true,
+			coarse: true,
+			municipality: 'Bodø'
+		});
+		const wire = JSON.stringify(c);
+		for (const leak of ['SECRET', '"r2"', 'r2']) expect(wire).not.toContain(leak);
+		expect(c).toMatchObject({ latestChoice: 'newest', latestControls: true, latestTotal: 5, latestPartialFrom: null });
+		expect(c.published!.coverage).toEqual({ kind: 'through', end: '2026-10-23' });
 	});
 
 	it('drops observer names when the source does not store them', async () => {
 		const c = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC_OFF)!;
-		expect(c.latest.length).toBe(3);
+		expect(c.latest.length).toBe(5);
 		expect(c.latest.every((r) => r.observer === null)).toBe(true);
+	});
+
+	it('counts back the chosen days from the coverage end, and says when the load does not reach back (td-bb214e)', async () => {
+		const card = async (choice: 14 | 30 | 60 | 90) => (await externalSpeciesInRegion(R, SP, 6, 1, choice)).cards.find((x) => x.source.id === SRC)!;
+		const c14 = await card(14);
+		expect(c14.latest.map((r) => r.observedOn)).toEqual(['2026-10-22', '2026-10-21', '2026-10-20', '2026-10-19']);
+		expect(c14).toMatchObject({ latestChoice: 14, latestTotal: 4, latestPartialFrom: null });
+		const loadId = c14.published!.loadId;
+		try {
+			// A one-month load: 90 days back from Oct 23 is before its window.
+			await query(`UPDATE external_loads SET window_start = '2026-09-01' WHERE id = $1`, [loadId]);
+			const c90 = await card(90);
+			expect(c90).toMatchObject({ latestChoice: 90, latestTotal: 4, latestPartialFrom: '2026-09-01' });
+		} finally {
+			await query(`UPDATE external_loads SET window_start = '2024-10-01' WHERE id = $1`, [loadId]);
+		}
+	});
+
+	it('anchors an omitted through on the earlier UTC day, with its basis, including a tie (CODEX1 code review round 13 F2)', async () => {
+		const c0 = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!;
+		const load = c0.published!.loadId;
+		const before = (await query<{ retrieved_at: Date; finished_at: Date }>(`SELECT retrieved_at, finished_at FROM external_loads WHERE id = $1`, [load])).rows[0];
+		const set = (retrieved: string, finished: string) =>
+			query(`UPDATE external_loads SET source_snapshot = '{}'::jsonb, retrieved_at = $2, finished_at = $3 WHERE id = $1`, [load, retrieved, finished]);
+		const card = async () => (await externalSpeciesInRegion(R, SP, 6, 1, 60)).cards.find((x) => x.source.id === SRC)!;
+		const caption = (c: Awaited<ReturnType<typeof card>>) =>
+			latestCaption({
+				choice: c.latestChoice,
+				shown: c.latest.length,
+				total: c.latestTotal,
+				regionName: 'Nordland',
+				end: c.latestControls ? c.published!.coverage.end : null,
+				basis: c.published!.coverage.kind === 'omitted' ? c.published!.coverage.basis : null,
+				partialFrom: c.latestPartialFrom
+			});
+		try {
+			// Finished 23:59 on Oct 21, retrieved 00:01 on Oct 22: ends Oct 21 (loaded); the Oct 22 report is past it.
+			await set('2026-10-22T00:01:00Z', '2026-10-21T23:59:00Z');
+			let c = await card();
+			expect(c.published!.coverage).toEqual({ kind: 'omitted', end: '2026-10-21', basis: 'loaded' });
+			expect(c.latest.map((r) => r.observedOn)).toEqual(['2026-10-21', '2026-10-20', '2026-10-19']);
+			expect(caption(c)).toBe('3 reports in the last 60 days up to Oct 21, 2026 (UTC day loaded), newest first.');
+			// Retrieved 23:59 on Oct 21, finished 00:01 on Oct 22: ends Oct 21 (retrieved).
+			await set('2026-10-21T23:59:00Z', '2026-10-22T00:01:00Z');
+			c = await card();
+			expect(c.published!.coverage).toEqual({ kind: 'omitted', end: '2026-10-21', basis: 'retrieved' });
+			expect(caption(c)).toBe('3 reports in the last 60 days up to Oct 21, 2026 (UTC day retrieved), newest first.');
+			// Same UTC day: the tie counts as the retrieval day, and the Oct 22 report is inside.
+			await set('2026-10-22T01:00:00Z', '2026-10-22T02:00:00Z');
+			c = await card();
+			expect(c.published!.coverage).toEqual({ kind: 'omitted', end: '2026-10-22', basis: 'retrieved' });
+			expect(c.latest[0].observedOn).toBe('2026-10-22');
+			expect(caption(c)).toBe('4 reports in the last 60 days up to Oct 22, 2026 (UTC day retrieved), newest first.');
+		} finally {
+			await query(`UPDATE external_loads SET source_snapshot = '{"through": "2026-10-23"}'::jsonb, retrieved_at = $2, finished_at = $3 WHERE id = $1`, [
+				load,
+				before.retrieved_at,
+				before.finished_at
+			]);
+		}
+	});
+
+	it('lists at most 50 rows of a day window, with the full count (td-bb214e)', async () => {
+		const load = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!.published!.loadId;
+		try {
+			await query(
+				`INSERT INTO external_records (source_id, region_code, upstream_record_id, place_key, upstream_taxon_id, canonical_name,
+				                               observed_on, observers, behaviour, record_url, load_id)
+				 SELECT $1, $2, 'bulk' || i, $2, 't1', 'Testus testus', DATE '2026-10-15', '{}', '{}', 'https://example.org/b/' || i, $3
+				   FROM generate_series(1, 55) AS i`,
+				[SRC, R, load]
+			);
+			const c = (await externalSpeciesInRegion(R, SP, 6, 1, 30)).cards.find((x) => x.source.id === SRC)!;
+			expect(c.latest).toHaveLength(50);
+			expect(c.latestTotal).toBe(59);
+			expect(typeof c.latestTotal).toBe('number');
+		} finally {
+			await query(`DELETE FROM external_records WHERE source_id = $1 AND upstream_record_id LIKE 'bulk%'`, [SRC]);
+		}
+	});
+
+	it('shows only the 10 newest, and no window, for an inconsistent coverage end (td-bb214e)', async () => {
+		const load = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!.published!.loadId;
+		try {
+			await query(`UPDATE external_loads SET source_snapshot = '{"through": "Oct 23"}'::jsonb WHERE id = $1`, [load]);
+			const c = (await externalSpeciesInRegion(R, SP, 6, 1, 60)).cards.find((x) => x.source.id === SRC)!;
+			expect(c).toMatchObject({ latestChoice: 'newest', latestControls: false, latestPartialFrom: null });
+			expect(c.published).toMatchObject({ through: null, coverage: { kind: 'invalid', end: null } });
+			expect(c.latest).toHaveLength(5);
+		} finally {
+			await query(`UPDATE external_loads SET source_snapshot = '{"through": "2026-10-23"}'::jsonb WHERE id = $1`, [load]);
+		}
+	});
+
+	it("lists only the published load's own records, in newest and in a day window (td-bb214e)", async () => {
+		const c0 = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!;
+		const other = await addLoad(SRC, R, 'superseded');
+		try {
+			// A newer, precise record of another (unchecked) load in the same county.
+			await query(
+				`INSERT INTO external_records (source_id, region_code, upstream_record_id, place_key, upstream_taxon_id, canonical_name,
+				                               observed_on, count, locality, lat, lon, uncertainty_m, observers, behaviour, record_url, load_id)
+				 VALUES ($1, $2, 'foreign1', $2, 't1', 'Testus testus', DATE '2026-10-23', 9, 'Foreign', 66.5, 13.5, 10, '{}', '{}',
+				         'https://example.org/foreign', $3)`,
+				[SRC, R, other]
+			);
+			for (const choice of ['newest', 30] as const) {
+				const c = (await externalSpeciesInRegion(R, SP, 6, 1, choice)).cards.find((x) => x.source.id === SRC)!;
+				expect(c.latest.some((r) => r.url === 'https://example.org/foreign' || r.lat === 66.5)).toBe(false);
+				if (choice === 'newest') expect(c.latest.length).toBe(c0.latest.length);
+				else expect(c.latestTotal).toBe(4);
+			}
+		} finally {
+			await query(`DELETE FROM external_records WHERE source_id = $1 AND upstream_record_id = 'foreign1'`, [SRC]);
+			await query(`DELETE FROM external_loads WHERE id = $1`, [other]);
+		}
+	});
+
+	it('Hotspots & data and the species card read the same published metadata (CODEX1 code review round 3 F3)', async () => {
+		const state = (await externalSourcesForRegion(R)).find((x) => x.source.id === SRC)!.published!;
+		const overview = await withReadSnapshot((db) => _readOverview(db));
+		const region = overview.find((x) => x.source.id === SRC)!.regions.find((r) => r.code === R)!.published!;
+		expect(region).toMatchObject({ loadId: state.loadId, pinsChecked: true, coverage: state.coverage, through: state.through });
+		expect(state.pinsChecked).toBe(true);
+	});
+
+	it('keeps a county published when its load has no finish time, with only the 10 newest (CODEX1 code review round 4 F1)', async () => {
+		const load = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!.published!.loadId;
+		const before = (await query<{ finished_at: Date }>(`SELECT finished_at FROM external_loads WHERE id = $1`, [load])).rows[0].finished_at;
+		try {
+			await query(`UPDATE external_loads SET finished_at = NULL WHERE id = $1`, [load]);
+			const c = (await externalSpeciesInRegion(R, SP, 6, 1, 60)).cards.find((x) => x.source.id === SRC)!;
+			expect(c.published).toMatchObject({ loadId: load, finishedAt: null, coverage: { kind: 'invalid', end: null }, through: null });
+			expect(c).toMatchObject({ latestChoice: 'newest', latestControls: false });
+			expect(c.latest).toHaveLength(5);
+			expect(c.months).not.toBeNull();
+		} finally {
+			await query(`UPDATE external_loads SET finished_at = $2 WHERE id = $1`, [load, before]);
+		}
+	});
+
+	it('never shows a sighting id from an older stored failure on a card with a link-less row (CODEX1 code review round 5 F1)', async () => {
+		const failed = await addLoad(SRC, R, 'failed', { failedAgo: '0 minutes' });
+		try {
+			await query(`UPDATE external_loads SET error = $2, finished_at = now() + interval '1 minute' WHERE id = $1`, [
+				failed,
+				'Artportalen county 6 kept changing while read (sighting 987654321 turned up in two months); try again later'
+			]);
+			const c = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!;
+			expect(c.latest.some((r) => r.restricted)).toBe(true);
+			expect(c.failed?.error).toBe('Artportalen county 6 kept changing while read (a sighting turned up in two months); try again later');
+			expect(JSON.stringify(c)).not.toContain('987654321');
+			// A digit-free record id is redacted too.
+			await query(`UPDATE external_loads SET error = $2 WHERE id = $1`, [failed, 'Record abcSECRET names a taxon that was never sent.']);
+			const c2 = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!;
+			expect(c2.failed?.error).toBe('a record names a taxon that was never sent.');
+			expect(JSON.stringify(c2)).not.toContain('abcSECRET');
+		} finally {
+			await query(`DELETE FROM external_loads WHERE id = $1`, [failed]);
+		}
+	});
+
+	it('never sends a point or the site to the map for a load whose points are unchecked (td-bb214e)', async () => {
+		const load = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!.published!.loadId;
+		try {
+			await query(`UPDATE external_loads SET pins_checked = false WHERE id = $1`, [load]);
+			const c = (await externalSpeciesInRegion(R, SP, 6, 1)).cards.find((x) => x.source.id === SRC)!;
+			expect(c.latest.every((r) => r.lat === null && r.lon === null && r.coarse)).toBe(true);
+			expect(c.latest.find((r) => r.observedOn === '2026-10-20')).toMatchObject({ locality: 'Skogsøy', municipality: 'Bodø' });
+		} finally {
+			await query(`UPDATE external_loads SET pins_checked = true WHERE id = $1`, [load]);
+		}
 	});
 
 	it('shows a region with no load yet as unloaded, with the page’s month', async () => {

@@ -20,7 +20,7 @@ import type { Window } from '../shared/aggregate';
 import { IngestCallError, chunkCallBody, finishCallBody, type ClaimedLoad, type IngestClient, type Progress } from '../shared/ingest';
 import { CHUNK_TARGET_BYTES, HEARTBEAT_EVERY_MS } from '../shared/limits';
 import { buildChunks, buildManifest, filterFingerprint } from '../shared/payload';
-import { RecordSpool } from '../shared/spool';
+import { RecordSpool, type SpoolIo } from '../shared/spool';
 import { BIRDS_TAXON, DATA_PROVIDER, REGION_TO_COUNTY } from './config';
 import { readCounty, type FetchOptions, type FetchProgress, type SliceEvidence } from './fetch';
 import { SosError, selectionFingerprintInput, type SosClient } from './sos';
@@ -38,7 +38,7 @@ export class LoadError extends Error {
 	}
 }
 
-/** The latest window end before today, window_months back, and on through today for recent reports. */
+/** The latest window end before today, window_months back, and on through today for the records after it. */
 export function chooseWindow(load: Pick<ClaimedLoad, 'window_ends' | 'window_months'>, today: string): Window {
 	const end = [...load.window_ends].sort().reverse().find((e) => e < today);
 	if (!end) throw new LoadError(`None of this load's window ends (${load.window_ends.join(', ')}) is before today`, false);
@@ -69,6 +69,8 @@ export interface RunDeps {
 	fetchOpts?: FetchOptions;
 	/** Test seam: where the record spool's folder goes (default: the OS temp folder). */
 	spoolDir?: string;
+	/** Test seam (td-bb214e): the spool's file I/O, to force write, read and close failures. */
+	spoolIo?: SpoolIo;
 }
 
 export type RunOutcome = 'done' | 'failed' | 'lease_lost' | 'stopped';
@@ -125,7 +127,7 @@ export async function runLoad(deps: RunDeps, load: ClaimedLoad, stop: AbortSigna
 		progress.phase = 'fetching';
 		const retrievedAt = new Date();
 		const before = { requests: sos.requests, bytes: sos.bytes, at: Date.now() };
-		spool = new RecordSpool(deps.spoolDir);
+		spool = new RecordSpool(deps.spoolDir, deps.spoolIo);
 		const { agg, evidence } = await readCounty(sos, region, county, window, pages, signal, deps.fetchOpts, spool);
 		sample();
 		log('county_fetched', {
@@ -165,22 +167,16 @@ export async function runLoad(deps: RunDeps, load: ClaimedLoad, stop: AbortSigna
 			validateChunkRows('records', c.rowData, c.sha256, { region, storeObservers: true });
 			measure(c);
 		}
-		const truncated = payload.stats.recentTruncated;
 		const manifest = buildManifest(payload, plan, {
 			window_start: window.start,
 			window_end: window.end,
 			retrieved_at: retrievedAt.toISOString(),
-			// The recent span is what the "Latest reports" caption states (plan [A4-6]).
 			source_snapshot: {
 				api: 'sos-v1',
 				data_provider: DATA_PROVIDER,
 				taxon: BIRDS_TAXON,
 				county,
-				through: window.through,
-				// The span of the rows actually kept, newest first (CODEX1 round 2).
-				recent_from: payload.recent.at(-1)?.observed_on ?? null,
-				recent_to: payload.recent[0]?.observed_on ?? null,
-				recent_truncated: truncated
+				through: window.through
 			},
 			filter_fingerprint: filterFingerprint({
 				selection: selectionFingerprintInput(county),
@@ -258,10 +254,19 @@ export async function runLoad(deps: RunDeps, load: ClaimedLoad, stop: AbortSigna
 		}
 		return stopped ? 'stopped' : 'failed';
 	} finally {
-		spool?.close();
-		clearInterval(timer);
-		clearInterval(sampler);
-		stop.removeEventListener('abort', onStop);
+		// td-bb214e: the timers and the stop listener are disarmed first, and a
+		// cleanup failure never turns a settled outcome into an error.
+		try {
+			clearInterval(timer);
+			clearInterval(sampler);
+			stop.removeEventListener('abort', onStop);
+		} finally {
+			try {
+				spool?.close();
+			} catch (cleanupErr) {
+				log('spool_cleanup_failed', { load: load.id, region, error: cleanupErr instanceof Error ? cleanupErr.name : 'error' });
+			}
+		}
 	}
 }
 

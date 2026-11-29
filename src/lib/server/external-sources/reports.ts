@@ -8,6 +8,8 @@
  */
 import type { PoolClient } from 'pg';
 import { query, withReadSnapshot } from '$lib/db';
+import { addDaysIso, coverageFromSnapshot, type Coverage } from '$lib/external-coverage';
+import { parseLatestChoice, type LatestChoice } from '$lib/time-windows';
 
 /**
  * Every reader runs its statements on ONE read snapshot (CODEX1 F2): a load
@@ -16,8 +18,10 @@ import { query, withReadSnapshot } from '$lib/db';
  */
 type Db = Pick<PoolClient, 'query'>;
 
-/** Latest reports shown per species and region. */
+/** Latest reports shown per species and region with "10 newest". */
 export const LATEST_REPORTS = 10;
+/** td-bb214e: the most rows a day window lists; a count line gives the rest. */
+export const LATEST_WINDOW_ROWS = 50;
 /** Municipalities listed per species on the card. */
 export const TOP_PLACES = 10;
 /** A report gets a coordinate map link only within this uncertainty. */
@@ -51,19 +55,25 @@ export interface ExternalPublished {
 	windowStart: string;
 	windowEnd: string;
 	retrievedAt: string | null;
-	finishedAt: string;
+	/**
+	 * null for a published load with no finish time recorded (0092 allows it):
+	 * the county is still published; its coverage is then invalid (newest only).
+	 */
+	finishedAt: string | null;
 	/**
 	 * td-9fe839: the day the load read reports through (its source snapshot's
-	 * `through`), YYYY-MM-DD; null for a load that didn't record one. The
-	 * monthly counts still stop at windowEnd.
+	 * `through`), YYYY-MM-DD; null for a load that didn't record one, or
+	 * (td-bb214e) whose `through` is inconsistent with its window and times.
+	 * The monthly counts still stop at windowEnd.
 	 */
 	through: string | null;
+	/** td-bb214e: the load's coverage end (src/lib/external-coverage.ts). */
+	coverage: Coverage;
 	/**
-	 * The latest-reports span the connector kept, when it says (td-99eebf,
-	 * CODEX1 R4): a busy county can have more reports in its last 14 days than
-	 * the 20,000-row cap, and then only the newest are kept.
+	 * td-bb214e: the load's exact points may be shown. False for a load the
+	 * old app published during the release handoff, until the county reloads.
 	 */
-	recent: { from: string | null; to: string | null; truncated: number } | null;
+	pinsChecked: boolean;
 }
 
 export interface ExternalRegionState {
@@ -108,6 +118,7 @@ interface SourceRow {
 	retrieved_at: Date | null;
 	finished_at: Date | null;
 	source_snapshot: Record<string, unknown> | null;
+	pins_checked: boolean | null;
 	active_status: string | null;
 	active_progress: { phase?: string; done?: number; total?: number } | null;
 	failed_error: string | null;
@@ -119,34 +130,40 @@ function regionLink(template: string | null, upstreamKey: string): string | null
 	return template.replaceAll('{upstream_key}', encodeURIComponent(upstreamKey));
 }
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
-
-/** A real calendar day as YYYY-MM-DD (2026-02-31 is not), else null. */
-function calendarDay(v: unknown): string | null {
-	if (typeof v !== 'string' || !DAY.test(v)) return null;
-	const d = new Date(`${v}T00:00:00Z`);
-	return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === v ? v : null;
+/**
+ * td-bb214e (CODEX1 code review round 5 F1): a stored failure reason as a
+ * viewer may see it. Reasons written before this release could name a
+ * sighting or record ("sighting 123456 came back changed", "record 4011 has
+ * …", "Record urn:… names a taxon"); the id is replaced, never shown.
+ * Admin diagnostics keep the original.
+ */
+export function viewerError(error: string | null): string | null {
+	if (error === null) return null;
+	// Only the older messages' own templates (CODEX1 code review round 6):
+	// Artportalen's numeric sighting numbers, and a record id in the full id
+	// grammar (letters, digits, . _ : -) where those messages placed one.
+	return error
+		.replace(/\bsighting \d+\b/g, 'a sighting')
+		// sanitizeReason may already have put "[redacted]" inside the id (CODEX1 code review round 7 F2).
+		.replace(/\b[Rr]ecord (?:[A-Za-z0-9._:-]|\[redacted\]){1,200}(?= (?:names a taxon|has |turned up in two months|is dated outside))/g, 'a record');
 }
 
-/** The recent span from a load's source snapshot; null for a source that doesn't record one. */
-function recentSpan(snap: Record<string, unknown> | null): ExternalPublished['recent'] {
-	if (!snap || !('recent_truncated' in snap)) return null;
-	const day = (v: unknown) => (typeof v === 'string' && DAY.test(v) ? v : null);
-	const n = Number(snap.recent_truncated);
-	return { from: day(snap.recent_from), to: day(snap.recent_to), truncated: Number.isFinite(n) && n > 0 ? n : 0 };
+function coverageFields(r: SourceRow): Pick<ExternalPublished, 'through' | 'coverage' | 'pinsChecked'> {
+	const coverage = coverageFromSnapshot(r.window_end!, r.source_snapshot, r.retrieved_at, r.finished_at);
+	return { through: coverage.kind === 'through' ? coverage.end : null, coverage, pinsChecked: r.pins_checked === true };
 }
 
 function toState(r: SourceRow): ExternalRegionState {
 	const published: ExternalPublished | null =
-		r.load_id && r.window_start && r.window_end && r.finished_at
+		// CODEX1 code review round 4 F1: a missing finish time never hides the county.
+		r.load_id && r.window_start && r.window_end
 			? {
 					loadId: r.load_id,
 					windowStart: r.window_start,
 					windowEnd: r.window_end,
 					retrievedAt: r.retrieved_at?.toISOString() ?? null,
-					finishedAt: r.finished_at.toISOString(),
-					through: calendarDay(r.source_snapshot?.through),
-					recent: recentSpan(r.source_snapshot)
+					finishedAt: r.finished_at?.toISOString() ?? null,
+					...coverageFields(r)
 				}
 			: null;
 	const p = r.active_progress ?? {};
@@ -160,7 +177,7 @@ function toState(r: SourceRow): ExternalRegionState {
 		: null;
 	const failed =
 		r.failed_at && (!r.finished_at || r.failed_at > r.finished_at)
-			? { at: r.failed_at.toISOString(), error: r.failed_error }
+			? { at: r.failed_at.toISOString(), error: viewerError(r.failed_error) }
 			: null;
 	return {
 		source: {
@@ -196,7 +213,7 @@ export async function externalSourcesForRegion(regionCode: string, db?: Db): Pro
 		`SELECT s.id, s.name, s.publisher, s.license, s.license_url, s.citation, s.doi, s.attribution,
 		        s.homepage, s.region_link_template, s.store_observers, s.locale, s.terms_url, m.queueable, c.name AS country_name, m.upstream_key,
 		        pl.id AS load_id, to_char(pl.window_start, 'YYYY-MM-DD') AS window_start,
-		        to_char(pl.window_end, 'YYYY-MM-DD') AS window_end, pl.retrieved_at, pl.finished_at, pl.source_snapshot,
+		        to_char(pl.window_end, 'YYYY-MM-DD') AS window_end, pl.retrieved_at, pl.finished_at, pl.source_snapshot, pl.pins_checked,
 		        al.status AS active_status, al.progress AS active_progress,
 		        fl.error AS failed_error, fl.finished_at AS failed_at
 		   FROM external_sources s
@@ -284,7 +301,7 @@ export async function _readOverview(db: Db): Promise<ExternalOverviewSource[]> {
 		        s.homepage, s.region_link_template, s.store_observers, s.locale, s.terms_url, s.covers_country, c.name AS country_name,
 		        m.upstream_key, m.queueable, m.region_code, g.name AS region_name,
 		        pl.id AS load_id, to_char(pl.window_start, 'YYYY-MM-DD') AS window_start,
-		        to_char(pl.window_end, 'YYYY-MM-DD') AS window_end, pl.retrieved_at, pl.finished_at, pl.source_snapshot,
+		        to_char(pl.window_end, 'YYYY-MM-DD') AS window_end, pl.retrieved_at, pl.finished_at, pl.source_snapshot, pl.pins_checked,
 		        al.status AS active_status, al.progress AS active_progress,
 		        fl.error AS failed_error, fl.finished_at AS failed_at
 		   FROM external_sources s
@@ -411,31 +428,79 @@ export interface ExternalPlaceReports {
 }
 
 export interface ExternalLatestReport {
+	/** A display key within the card, never the source's record id (td-bb214e). */
 	id: string;
 	observedOn: string;
 	count: number | null;
-	locality: string;
+	/** The report's place text; null for a restricted report. */
+	locality: string | null;
+	/**
+	 * Linked report: its municipality, when the locality may not name it.
+	 * Restricted report: its public place, the municipality or else the county.
+	 */
 	place: string | null;
-	/** Only for a precise, non-generalized report. */
+	/** Only for a precise report of a load whose points are checked. */
 	lat: number | null;
 	lon: number | null;
-	url: string;
+	url: string | null;
 	/** The party as the source gives it; null unless the source stores observers. */
 	observer: string | null;
+	/**
+	 * td-bb214e: a report with no sighting link. Only its date, count and
+	 * public place leave the server (Sweden's blurred or protected reports).
+	 */
+	restricted: boolean;
+	/**
+	 * The map link may search only the municipality, or the county when this
+	 * is null: set for a restricted report and for every report of a load
+	 * whose points aren't checked, so the map never gets the sighting's site.
+	 */
+	coarse: boolean;
+	municipality: string | null;
 }
 
 interface LatestRow {
-	upstream_record_id: string;
 	observed_on: string;
 	count: number | null;
 	locality: string;
-	place: string | null;
+	own_place: string;
+	municipality: string | null;
 	lat: number | null;
 	lon: number | null;
 	uncertainty_m: number | null;
-	generalized: boolean;
-	record_url: string;
-	observer: string | null;
+	record_url: string | null;
+	observers: string[];
+	total: number | null;
+}
+
+/** The longest observer text shown, as the connectors' party text (td-bb214e). */
+export const PARTY_MAX = 200;
+/** Records keep at most this many observer names (connector aggregate). */
+export const STORED_NAMES_CAP = 50;
+
+/**
+ * The party as one line, from a record's stored observer names (td-bb214e):
+ * the most whole names that fit in 200 characters with their suffix. " +N"
+ * counts the stored names left out; with 50 stored names (the cap, so the
+ * party may have been larger) it reads " +N or more". When even the first
+ * name doesn't fit with its suffix, it is cut to make room. The connector's
+ * partyText gives the same text for parties under 50 whose first name fits;
+ * those two branches are the only intended differences.
+ */
+export function partyLabel(names: readonly string[]): string | null {
+	if (names.length === 0) return null;
+	const capped = names.length >= STORED_NAMES_CAP;
+	const suffix = (left: number) => (left === 0 ? '' : ` +${left}${capped ? ' or more' : ''}`);
+	for (let k = names.length; k >= 1; k--) {
+		const text = names.slice(0, k).join(', ') + suffix(names.length - k);
+		if (text.length <= PARTY_MAX) return text;
+	}
+	const tail = suffix(names.length - 1);
+	let cut = PARTY_MAX - tail.length;
+	// Never split a surrogate pair (CODEX1 code review round 14 F1).
+	const code = names[0].charCodeAt(cut - 1);
+	if (code >= 0xd800 && code <= 0xdbff) cut--;
+	return names[0].slice(0, cut) + tail;
 }
 
 export interface ExternalSpeciesCard extends ExternalRegionState {
@@ -452,6 +517,14 @@ export interface ExternalSpeciesCard extends ExternalRegionState {
 	places: ExternalPlaceReports[];
 	placesScope: 'month' | 'window';
 	latest: ExternalLatestReport[];
+	/** td-bb214e: the Latest window in effect ("newest" when coverage is invalid). */
+	latestChoice: LatestChoice;
+	/** Whether the Window control is offered: not for an invalid coverage end. */
+	latestControls: boolean;
+	/** Reports in a day window, all of them; the shown rows for "newest". */
+	latestTotal: number;
+	/** The window's first day when the load doesn't reach back the chosen days. */
+	latestPartialFrom: string | null;
 }
 
 /**
@@ -463,9 +536,111 @@ export function externalSpeciesInRegion(
 	regionCode: string,
 	speciesCode: string,
 	month: number | null,
-	currentMonth: number
+	currentMonth: number,
+	latest: LatestChoice = 'newest'
 ): Promise<{ month: number; cards: ExternalSpeciesCard[] }> {
-	return withReadSnapshot((db) => _readSpeciesInRegion(db, regionCode, speciesCode, month, currentMonth));
+	return withReadSnapshot((db) => _readSpeciesInRegion(db, regionCode, speciesCode, month, currentMonth, latest));
+}
+
+interface LatestRead {
+	rows: LatestRow[];
+	choice: LatestChoice;
+	controls: boolean;
+	total: number;
+	partialFrom: string | null;
+}
+
+/**
+ * td-bb214e: the species' reports in the region, newest first, from every
+ * stored report. A taxon counts when its source-wide row matches the
+ * species (subspecies and nominate forms roll up; rank OTHER never does).
+ * A day window ends on the load's coverage end and starts no earlier than
+ * the load's window; "newest" has no date bound.
+ */
+async function readLatest(
+	db: Db,
+	s: ExternalRegionState & { published: ExternalPublished },
+	regionCode: string,
+	speciesCode: string,
+	asked: LatestChoice
+): Promise<LatestRead> {
+	const cov = s.published.coverage;
+	const controls = cov.kind !== 'invalid';
+	const choice: LatestChoice = controls ? parseLatestChoice(asked) : 'newest';
+	let from: string | null = null;
+	let to: string | null = null;
+	let partialFrom: string | null = null;
+	if (choice !== 'newest' && cov.end) {
+		to = cov.end;
+		from = addDaysIso(cov.end, -(choice - 1));
+		if (from < s.published.windowStart) {
+			from = s.published.windowStart;
+			partialFrom = from;
+		}
+	}
+	const limit = choice === 'newest' ? LATEST_REPORTS : LATEST_WINDOW_ROWS;
+	// The full count is needed only for a day window; "newest" skips the
+	// window aggregate over every report of the species (CODEX1 code review F6).
+	const totalSql = choice === 'newest' ? 'NULL::int' : '(count(*) OVER ())::int';
+	const r = await db.query<LatestRow>(
+		`SELECT to_char(r.observed_on, 'YYYY-MM-DD') AS observed_on, r.count,
+		        COALESCE(r.locality, p.name) AS locality, p.name AS own_place,
+		        CASE WHEN p.level = 'subregion' THEN p.name END AS municipality,
+		        r.lat, r.lon, r.uncertainty_m, r.record_url, r.observers,
+		        ${totalSql} AS total
+		   FROM external_records r
+		   JOIN external_taxa t ON t.source_id = r.source_id AND t.upstream_taxon_id = r.upstream_taxon_id
+		                       AND t.canonical_name = r.canonical_name
+		   JOIN external_places p ON p.source_id = r.source_id AND p.place_key = r.place_key
+		  WHERE r.source_id = $1 AND r.region_code = $2 AND t.species_code = $3
+		    -- Only the published load's own records: its pins_checked and coverage
+		    -- describe those and no others (CODEX1 code review round 3 F1).
+		    AND r.load_id = $7::uuid
+		    AND ($4::date IS NULL OR r.observed_on BETWEEN $4::date AND $5::date)
+		  ORDER BY r.observed_on DESC, r.upstream_record_id DESC
+		  LIMIT $6`,
+		[s.source.id, regionCode, speciesCode, from, to, limit, s.published.loadId]
+	);
+	const total = choice === 'newest' ? r.rows.length : (r.rows[0]?.total ?? 0);
+	return { rows: r.rows, choice, controls, total, partialFrom };
+}
+
+/** The server-side cut of one Latest row (td-bb214e plan, "A row without a link"). */
+function latestReport(r: LatestRow, i: number, s: ExternalRegionState & { published: ExternalPublished }): ExternalLatestReport {
+	const id = `n${i}`;
+	if (!r.record_url) {
+		return {
+			id,
+			observedOn: r.observed_on,
+			count: r.count,
+			locality: null,
+			place: r.own_place,
+			lat: null,
+			lon: null,
+			url: null,
+			observer: null,
+			restricted: true,
+			coarse: true,
+			municipality: r.municipality
+		};
+	}
+	const pins = s.published.pinsChecked;
+	const precise =
+		pins && r.lat != null && r.lon != null && r.uncertainty_m != null && r.uncertainty_m <= PIN_MAX_UNCERTAINTY_M;
+	return {
+		id,
+		observedOn: r.observed_on,
+		count: r.count,
+		locality: r.locality,
+		place: r.municipality,
+		lat: precise ? r.lat : null,
+		lon: precise ? r.lon : null,
+		url: r.record_url,
+		observer: s.source.storeObservers ? partyLabel(r.observers) : null,
+		restricted: false,
+		coarse: !pins,
+		municipality: r.municipality
+	};
 }
 
 /** Exported for the snapshot test only. */
@@ -474,13 +649,14 @@ export async function _readSpeciesInRegion(
 	regionCode: string,
 	speciesCode: string,
 	month: number | null,
-	currentMonth: number
+	currentMonth: number,
+	latestAsked: LatestChoice = 'newest'
 ): Promise<{ month: number; cards: ExternalSpeciesCard[] }> {
 	const states = await externalSourcesForRegion(regionCode, db);
 	const read: ({
 		months: number[];
 		totals: number[];
-		latest: LatestRow[];
+		latest: LatestRead;
 	} | null)[] = [];
 	for (const s of states) {
 		if (!s.published) {
@@ -497,21 +673,11 @@ export async function _readSpeciesInRegion(
 			`SELECT month, reports FROM external_place_month_totals WHERE source_id = $1 AND place_key = $2`,
 			[sourceId, regionCode]
 		);
-		const latest = await db.query<LatestRow>(
-			`SELECT r.upstream_record_id, to_char(r.observed_on, 'YYYY-MM-DD') AS observed_on, r.count,
-					        r.locality, CASE WHEN p.level = 'subregion' THEN p.name END AS place,
-					        r.lat, r.lon, r.uncertainty_m, r.generalized, r.record_url, r.observer
-					   FROM external_recent_reports r
-					   LEFT JOIN external_places p ON p.source_id = r.source_id AND p.place_key = r.place_key
-					  WHERE r.source_id = $1 AND r.region_code = $2 AND r.species_code = $3
-					  ORDER BY r.observed_on DESC, r.upstream_record_id DESC
-					  LIMIT ${LATEST_REPORTS}`,
-			[sourceId, regionCode, speciesCode]
-		);
+		const latest = await readLatest(db, s as ExternalRegionState & { published: ExternalPublished }, regionCode, speciesCode, latestAsked);
 		read.push({
 			months: monthArray(months.rows),
 			totals: monthArray(totals.rows),
-			latest: latest.rows
+			latest
 		});
 	}
 	const busiest = read.map((r) => (r ? busiestMonth(r.months) : null)).find((m) => m !== null) ?? null;
@@ -527,7 +693,11 @@ export async function _readSpeciesInRegion(
 				month: chosen,
 				places: [],
 				placesScope: 'month',
-				latest: []
+				latest: [],
+				latestChoice: 'newest',
+				latestControls: false,
+				latestTotal: 0,
+				latestPartialFrom: null
 			});
 			continue;
 		}
@@ -563,25 +733,11 @@ export async function _readSpeciesInRegion(
 			month: chosen,
 			places: ranked,
 			placesScope: scope,
-			latest: got.latest.map((r) => {
-				const precise =
-					!r.generalized &&
-					r.lat != null &&
-					r.lon != null &&
-					r.uncertainty_m != null &&
-					r.uncertainty_m <= PIN_MAX_UNCERTAINTY_M;
-				return {
-					id: r.upstream_record_id,
-					observedOn: r.observed_on,
-					count: r.count,
-					locality: r.locality,
-					place: r.place,
-					lat: precise ? r.lat : null,
-					lon: precise ? r.lon : null,
-					url: r.record_url,
-					observer: s.source.storeObservers ? r.observer : null
-				};
-			})
+			latest: got.latest.rows.map((r, n) => latestReport(r, n, s as ExternalRegionState & { published: ExternalPublished })),
+			latestChoice: got.latest.choice,
+			latestControls: got.latest.controls,
+			latestTotal: got.latest.total,
+			latestPartialFrom: got.latest.partialFrom
 		});
 	}
 	return { month: chosen, cards };

@@ -498,8 +498,8 @@
 					</li>
 					<li>
 						Each source keeps its own window: <strong>Norway</strong> reads the last 24
-						complete months plus the latest two weeks, <strong>Sweden</strong> the last
-						12. With 12 months there is one of each month, so a Swedish card shows no
+						complete months, <strong>Sweden</strong> the last 12, each plus the current
+						month through the day of the load. With 12 months there is one of each month, so a Swedish card shows no
 						"in 2 of 2 Mays"-style count.
 					</li>
 					<li>
@@ -517,9 +517,9 @@
 						frequencies. A report is one species at one place on one day, as
 						someone sent it in. There are no complete checklists behind them, so
 						"142 reports in June" can't be turned into a chance of seeing the
-						bird. The share shown with the selected month ("1.8% of all 7,890 bird
-						reports in Nordland that month") only compares the species with all
-						birds reported there.
+						bird. The share shown with the selected month ("The monthly counts
+						identify 142 of the 7,890 bird reports in Nordland in June as …
+						(1.8%)") only compares the species with all birds reported there.
 					</li>
 					<li>
 						Counts follow where and how often people go birding: busy places,
@@ -527,12 +527,25 @@
 						hidden by the source, so "no reports" never means a bird isn't there.
 					</li>
 					<li>
-						A species forecast for a Norwegian county shows a
-						<strong>Reported on Artsobservasjoner</strong> card: reports per month
-						for the whole window, the municipalities with the most reports in the
-						chosen month, and the latest reports with who made them and a link to
-						each sighting. A species page lists the loaded counties with reports
-						under <strong>Reported on other sources</strong>.
+						A species forecast for a Norwegian or Swedish county shows a
+						<strong>Reported on Artsobservasjoner</strong> or <strong>Reported on
+						Artportalen</strong> card: reports per month for the whole window, the
+						municipalities with the most reports in the chosen month, and the
+						latest reports with who made them and a link to each sighting. A
+						blurred or protected Swedish report is listed too, with its date, count
+						and municipality when available, otherwise the county, but no exact
+						location or sighting link. A species page lists the loaded counties
+						with reports under <strong>Reported on other sources</strong>.
+					</li>
+					<li>
+						<strong>Latest reports</strong> has a <strong>Window</strong> choice:
+						the <strong>10 newest</strong> of every stored report, or the last 14,
+						30, 60 or 90 days, up to 50 reports, with the total shown. The days
+						are counted back from the load's "reports through" day, or, for an
+						older load without one, from the UTC day it was retrieved or loaded.
+						A report can appear in Latest reports even when the monthly counts
+						omit it. This can happen when the source gave the species name but
+						left out its rank.
 					</li>
 					<li>
 						<strong>What can I see?</strong> near a Norwegian place adds a

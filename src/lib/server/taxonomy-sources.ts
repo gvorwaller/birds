@@ -87,9 +87,6 @@ async function recordDiff(c: pg.PoolClient, runId: number, sourceId: string): Pr
 		           UNION ALL
 		           SELECT place_key, region_code FROM external_records
 		            WHERE source_id = b.source_id AND upstream_taxon_id = b.upstream_taxon_id AND canonical_name = b.canonical_name
-		           UNION ALL
-		           SELECT place_key, region_code FROM external_recent_reports
-		            WHERE source_id = b.source_id AND upstream_taxon_id = b.upstream_taxon_id AND canonical_name = b.canonical_name
 		         ) p WHERE p.place_key <> p.region_code)
 		   FROM taxonomy_source_baseline b
 		   JOIN external_taxa t ON t.source_id = b.source_id AND t.upstream_taxon_id = b.upstream_taxon_id

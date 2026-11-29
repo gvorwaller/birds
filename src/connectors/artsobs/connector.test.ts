@@ -3,11 +3,11 @@
  * Artskart records and a fake Artskart built from them. No network, no
  * database.
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ContractError, rowsDigest as rowsDigestOf, validateChunkRows } from '$server/external-sources/contract';
+import { ContractError, rowsDigest as rowsDigestOf, validateChunkRows, type RecordRow } from '$server/external-sources/contract';
 import { REGION_NAMES, REGION_TO_COUNTY, sightingUrl } from './config';
 import { classifyName, compactRecord, decimal, isoDate, modifiedAt, noteParts, observerNames, recordId, type CompactRecord } from './records';
 import { RecordSpool } from './spool';
@@ -340,11 +340,15 @@ describe('counting (NO-18)', () => {
 		expect(p.diagnostics.some((d) => d.code === 'taxon_renamed')).toBe(true);
 	});
 
-	it('recent reports are the 14 days up to the newest, newest first, with the party named', async () => {
+	it('sends the reports after the window as records only, with the party named (td-bb214e)', async () => {
 		const p = await nordland();
-		expect(p.recent.map((r) => r.observed_on)).toEqual(['2026-10-08', '2026-10-01']);
-		expect(p.recent.every((r) => r.observer === 'Observer A' && r.record_url.startsWith('https://www.artsobservasjoner.no/Sighting/'))).toBe(true);
-		expect(p.stats).toMatchObject({ recentFrom: '2026-09-25', recentTo: '2026-10-08' });
+		expect('recent' in p).toBe(false);
+		const rows: RecordRow[] = [];
+		const { artskart } = client(nordlandRecords());
+		await readCounty(artskart, 'NO-18', 18, WINDOW, { pagesDone: 0, pagesTotal: 0 }, never, {}, { reset() {}, write: (r: RecordRow) => rows.push(r) } as unknown as RecordSpool);
+		const after = rows.filter((r) => r.observed_on > WINDOW.end).map((r) => r.observed_on).sort().reverse();
+		expect(after).toEqual(expect.arrayContaining(['2026-10-08', '2026-10-01']));
+		expect(rows.filter((r) => r.observed_on > WINDOW.end).every((r) => r.observers.includes('Observer A'))).toBe(true);
 		// The window total does not include the reports after it.
 		expect(p.totals.find((t) => t.place_key === 'NO-18' && t.month === 10)!.reports).toBe(0);
 	});
@@ -361,7 +365,8 @@ describe('counting (NO-18)', () => {
 	it('rows pass the app contract validator and chunk under the byte target', async () => {
 		const p = await nordland();
 		const chunks = buildChunks('NO-18', p);
-		expect(chunks.map((c) => c.kind)).toEqual(expect.arrayContaining(['places', 'totals', 'taxon_month', 'localities', 'recent', 'diagnostics', 'observers']));
+		expect(chunks.map((c) => c.kind)).toEqual(expect.arrayContaining(['places', 'totals', 'taxon_month', 'localities', 'diagnostics', 'observers']));
+		expect(chunks.map((c) => c.kind)).not.toContain('recent');
 		for (const c of chunks) expect(Buffer.byteLength(JSON.stringify(c.rowData))).toBeLessThan(256 * 1024);
 		const m = buildManifest(p, chunks, { window_start: WINDOW.start, window_end: WINDOW.end, retrieved_at: TODAY.toISOString(), source_snapshot: {}, filter_fingerprint: '0'.repeat(64) });
 		expect(m.counts.observers).toBe(p.observers.length);
@@ -553,6 +558,61 @@ describe('one load (fake app)', () => {
 		expect(calls.every((c) => c.body.lease_token === LOAD.lease_token && c.body.attempt === 1)).toBe(true);
 		expect(calls.some((c) => c.path.endsWith('/heartbeat'))).toBe(true);
 		expect(logs).toContain('load_done');
+	});
+
+	// td-bb214e: a spool failure before /finish is retryable; a cleanup failure after it is not a failure.
+	describe('record spool failures', () => {
+		const real = { open: (p: string) => openSync(p, 'w', 0o600), write: writeSync, close: closeSync };
+		const runWith = (spoolIo: Record<string, unknown>, ingest: IngestClient, heartbeatMs?: number) =>
+			runLoad({ artskart: client().artskart, ingest, log: () => {}, now: () => TODAY, spoolIo: { ...real, ...spoolIo } as never, heartbeatMs }, LOAD, never);
+
+		it('a cut-off last line fails the load as retryable and never finishes', async () => {
+			const { ingest, calls } = fakeApp();
+			const cut = ((fd: number, buf: Buffer, off = 0, len = buf.length - off) => {
+				writeSync(fd, buf, off, len - 7);
+				return len;
+			}) as unknown as typeof writeSync;
+			expect(await runWith({ write: cut }, ingest)).toBe('failed');
+			expect(calls.find((c) => c.path.endsWith('/fail'))!.body).toMatchObject({ retryable: true, reason: expect.stringMatching(/record spool/) });
+			expect(calls.some((c) => c.path.endsWith('/finish'))).toBe(false);
+		});
+
+		it('a missing temp folder fails the load as retryable (CODEX1 code review F2)', async () => {
+			const { ingest, calls } = fakeApp();
+			const outcome = await runLoad(
+				{ artskart: client().artskart, ingest, log: () => {}, now: () => TODAY, spoolDir: '/nonexistent/birds-spool-parent' },
+				LOAD,
+				never
+			);
+			expect(outcome).toBe('failed');
+			expect(calls.find((c) => c.path.endsWith('/fail'))!.body).toMatchObject({ retryable: true });
+			expect(String(calls.find((c) => c.path.endsWith('/fail'))!.body.reason)).not.toContain('/nonexistent');
+		});
+
+		it('a write that cannot complete fails the load as retryable and never finishes', async () => {
+			const { ingest, calls } = fakeApp();
+			expect(await runWith({ write: (() => 0) as unknown as typeof writeSync }, ingest)).toBe('failed');
+			expect(calls.find((c) => c.path.endsWith('/fail'))!.body).toMatchObject({ retryable: true });
+			expect(calls.some((c) => c.path.endsWith('/finish'))).toBe(false);
+		});
+
+		it('a cleanup failure after a successful finish keeps "done" and releases the timers', async () => {
+			const { ingest, calls } = fakeApp();
+			let removed = '';
+			const failRemove = (dir: string) => {
+				rmSync(dir, { recursive: true, force: true });
+				removed = dir;
+				throw new Error('EBUSY');
+			};
+			const outcome = await runWith({ remove: failRemove }, ingest, 5);
+			expect(removed).not.toBe('');
+			expect(outcome).toBe('done');
+			expect(calls.filter((c) => c.path.endsWith('/finish'))).toHaveLength(1);
+			expect(calls.some((c) => c.path.endsWith('/fail'))).toBe(false);
+			const beats = calls.filter((c) => c.path.endsWith('/heartbeat')).length;
+			await new Promise((r) => setTimeout(r, 40));
+			expect(calls.filter((c) => c.path.endsWith('/heartbeat')).length).toBe(beats);
+		});
 	});
 
 	it('a lost lease stops the load without calling fail', async () => {

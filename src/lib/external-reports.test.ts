@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
 	busiestMonths,
 	externalRegionHref,
+	latestCaption,
+	loadReportCountText,
 	pickedRegion,
 	monthCaption,
+	restrictedLabel,
 	rankPlaces,
 	reportDate,
 	reportsText,
@@ -33,17 +36,32 @@ describe('external report wording (td-eec7db Phase 3)', () => {
 		expect(shareText(5, 0)).toBeNull();
 	});
 
-	it('puts the share in full prose beside its denominator', () => {
-		expect(monthCaption(142, 7890, 6, 'Nordland')).toBe(
-			'142 reports in June — 1.8% of all 7,890 bird reports in Nordland that month.'
+	it('puts the share in full prose beside its denominator, as what the monthly counts identify (td-bb214e)', () => {
+		expect(monthCaption(142, 7890, 6, 'Nordland', 'Eurasian Blackbird')).toBe(
+			'The monthly counts identify 142 of the 7,890 bird reports in Nordland in June as Eurasian Blackbird (1.8%).'
 		);
-		expect(monthCaption(0, 0, 1, 'Finnmark')).toBe(
-			'0 reports in January — share unavailable (no bird reports counted in Finnmark that month).'
+		expect(monthCaption(1, 1, 6, 'Nordland', 'Eurasian Blackbird')).toBe(
+			'The monthly counts identify the 1 bird report in Nordland in June as Eurasian Blackbird (100.0%).'
+		);
+		expect(monthCaption(1, 2, 10, 'Stockholm', 'Eurasian Blackbird')).toBe(
+			'The monthly counts identify 1 of the 2 bird reports in Stockholm in October as Eurasian Blackbird (50.0%).'
+		);
+		// A zero month keeps its denominator and its 0.0% share.
+		expect(monthCaption(0, 1, 10, 'Stockholm', 'Eurasian Blackbird')).toBe(
+			'The 1 bird report counted in Stockholm in October was not identified as Eurasian Blackbird (0.0%).'
+		);
+		expect(monthCaption(0, 2431, 10, 'Stockholm', 'Eurasian Blackbird')).toBe(
+			'Of the 2,431 bird reports counted in Stockholm in October, none were identified as Eurasian Blackbird (0.0%).'
+		);
+		expect(monthCaption(0, 0, 1, 'Finnmark', 'Eurasian Blackbird')).toBe(
+			'No bird reports were counted in Finnmark in January, so no share is available.'
 		);
 	});
 
 	it('never words a count as a likelihood or frequency', () => {
-		const text = [monthCaption(3, 40, 2, 'Troms'), monthCaption(0, 0, 3, 'Troms')].join(' ').toLowerCase();
+		const text = [monthCaption(3, 40, 2, 'Troms', 'X'), monthCaption(0, 0, 3, 'Troms', 'X'), monthCaption(0, 5, 3, 'Troms', 'X')]
+			.join(' ')
+			.toLowerCase();
 		expect(text).not.toMatch(/likel|frequen|chance|probab/);
 	});
 
@@ -65,8 +83,59 @@ describe('external report wording (td-eec7db Phase 3)', () => {
 		expect(externalRegionHref('NO-18')).toBe('/forecast/data#ext-NO-18');
 	});
 
-	it('formats a report date without time-zone drift', () => {
-		expect(reportDate('2026-10-27')).toBe('Tue, Oct 27');
+	it('formats a report date with its year, without time-zone drift (td-bb214e)', () => {
+		expect(reportDate('2026-10-27')).toBe('Tue, Oct 27, 2026');
+		expect(reportDate('2020-11-25')).toBe('Wed, Nov 25, 2020');
+	});
+
+	it('words the Latest reports caption for every case (td-bb214e)', () => {
+		const base = { regionName: 'Stockholm', basis: null, partialFrom: null } as const;
+		const newest = (shown: number) => latestCaption({ ...base, choice: 'newest', shown, total: shown, end: '2026-11-28' });
+		expect(newest(0)).toBe("No reports of it stored when Stockholm was loaded. That isn't proof it wasn't there.");
+		expect(newest(1)).toBe('The one report stored when Stockholm was loaded.');
+		expect(newest(4)).toBe('All 4 reports stored when Stockholm was loaded, newest first.');
+		expect(newest(10)).toBe('The 10 newest of all reports stored when Stockholm was loaded.');
+		// Invalid coverage: newest only, never an interval.
+		expect(latestCaption({ ...base, choice: 60, shown: 3, total: 3, end: null })).toBe(
+			'All 3 reports stored when Stockholm was loaded, newest first.'
+		);
+		const win = (shown: number, total: number) => latestCaption({ ...base, choice: 30, shown, total, end: '2026-11-25' });
+		expect(win(0, 0)).toBe("No reports of it in the last 30 days up to Nov 25, 2026. That isn't proof it wasn't there.");
+		expect(win(1, 1)).toBe('1 report in the last 30 days up to Nov 25, 2026.');
+		expect(win(12, 12)).toBe('12 reports in the last 30 days up to Nov 25, 2026, newest first.');
+		expect(win(50, 1127)).toBe('Showing the newest 50 of 1,127 reports in the last 30 days up to Nov 25, 2026.');
+		// An omitted anchor: the basis clause directly after the date.
+		expect(latestCaption({ ...base, choice: 30, shown: 12, total: 12, end: '2026-11-25', basis: 'retrieved' })).toBe(
+			'12 reports in the last 30 days up to Nov 25, 2026 (UTC day retrieved), newest first.'
+		);
+		expect(latestCaption({ ...base, choice: 30, shown: 2, total: 2, end: '2026-11-25', basis: 'loaded' })).toBe(
+			'2 reports in the last 30 days up to Nov 25, 2026 (UTC day loaded), newest first.'
+		);
+		// Partial coverage, with and without truncation, and empty.
+		const part = (shown: number, total: number, basis: 'retrieved' | null = null) =>
+			latestCaption({ ...base, choice: 90, shown, total, end: '2026-11-25', basis, partialFrom: '2026-10-01' });
+		expect(part(7, 7)).toBe(
+			"7 reports from Oct 1, 2026 to Nov 25, 2026, the reports stored; the load doesn't reach back 90 days."
+		);
+		expect(part(50, 80)).toBe(
+			"Showing the newest 50 of 80 reports from Oct 1, 2026 to Nov 25, 2026, the reports stored; the load doesn't reach back 90 days."
+		);
+		expect(part(0, 0, 'retrieved')).toBe(
+			"No reports of it from Oct 1, 2026 to Nov 25, 2026 (UTC day retrieved), the reports stored; the load doesn't reach back 90 days. That isn't proof it wasn't there."
+		);
+	});
+
+	it('labels a link-less report by what its missing link means (td-bb214e)', () => {
+		expect(restrictedLabel('artportalen', 'Artportalen')).toBe('Exact location and sighting link withheld by Artportalen');
+		expect(restrictedLabel('artsobs', 'Artsobservasjoner')).toBe('No sighting link available');
+	});
+
+	it("words a load's report count by the result's shape (td-bb214e)", () => {
+		expect(loadReportCountText({ records: 537056 })).toBe('537,056 reports');
+		expect(loadReportCountText({ records: 0 })).toBe('0 reports');
+		expect(loadReportCountText({ records: 0, recent: 2 })).toBe('2 recent reports');
+		expect(loadReportCountText({ recent: 835 })).toBe('835 recent reports');
+		expect(loadReportCountText({ recent: 0 })).toBe('0 recent reports');
 	});
 });
 

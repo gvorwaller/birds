@@ -29,15 +29,15 @@
  * and buffered on disk, not in the heap, until the month reads back whole;
  * only its ids stay in memory. Stockholm's May is ~97k reports.
  */
-import { closeSync, createReadStream, mkdtempSync, openSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, createReadStream, openSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { CountyAggregate, type Window } from '../shared/aggregate';
 import { monthRanges } from '../shared/months';
 import type { CompactRecord } from '../shared/records';
-import type { RecordSpool } from '../shared/spool';
-import { COUNTY_READS, LOCALE, PAGE_SIZE, RECENT_KEEP_DAYS_SE, REGION_NAMES, SLICE_READS, SOS_CURSOR_MAX } from './config';
+import type { RecordSpool, SpoolIo } from '../shared/spool';
+import { SpoolIntegrityError, closeAndRemove, detachAndClose, ioErrorName, openTempFile, writeAll } from '../shared/spool-io';
+import { COUNTY_READS, LOCALE, PAGE_SIZE, REGION_NAMES, SLICE_READS, SOS_CURSOR_MAX } from './config';
 import { createHash } from 'node:crypto';
 import { compactRecord, recordIdentity } from './records';
 import { SosError, type SliceQuery, type SosClient } from './sos';
@@ -51,6 +51,8 @@ export interface FetchOptions {
 	pageSize?: number;
 	/** Where month buffers go (default: the OS temp folder). */
 	bufferDir?: string;
+	/** Test seam (td-bb214e): the month buffer's file I/O. */
+	bufferIo?: SpoolIo;
 }
 
 /** What one month's read found, for the load's evidence. */
@@ -70,54 +72,111 @@ export interface SliceEvidence {
 }
 
 /** A month's compact records on disk; ids in memory. */
-class MonthBuffer {
+export class MonthBuffer {
 	private readonly dir: string;
 	private readonly file: string;
-	private fd: number | null;
+	fd: number | null;
 	private pending: string[] = [];
 	private pendingBytes = 0;
 	/** Sighting id → what would show it changed (modified, blurring, sensitivity). */
 	readonly ids = new Map<string, string>();
 	absent = 0;
 
-	constructor(parent: string) {
-		this.dir = mkdtempSync(join(parent, 'birds-se-month-'));
-		this.file = join(this.dir, 'month.jsonl');
-		this.fd = openSync(this.file, 'w', 0o600);
+	/** Records written to the file. */
+	written = 0;
+
+	private readonly io: SpoolIo;
+
+	constructor(parent: string, io?: SpoolIo) {
+		this.io = io ?? { open: (path) => openSync(path, 'w', 0o600), write: writeSync, close: closeSync };
+		// td-bb214e: a failed open removes the directory it was made in.
+		const t = openTempFile(parent, 'birds-se-month-', 'month.jsonl', this.io.open);
+		this.dir = t.dir;
+		this.file = t.file;
+		this.fd = t.fd;
 	}
 
 	add(r: CompactRecord): void {
 		const line = `${JSON.stringify(r)}\n`;
 		this.pending.push(line);
 		this.pendingBytes += line.length;
+		this.written++;
 		if (this.pendingBytes >= 1 << 20) this.flush();
 	}
 
 	private flush(): void {
 		if (this.fd === null || this.pending.length === 0) return;
-		writeSync(this.fd, this.pending.join(''));
+		writeAll(this.fd, this.pending.join(''), this.io.write);
 		this.pending = [];
 		this.pendingBytes = 0;
 	}
 
+	/**
+	 * The month's records read back. td-bb214e: exactly as many as were
+	 * written must come back, every line whole, or the read fails as
+	 * retryable (a lost tail would otherwise never reach the aggregate).
+	 */
 	async *records(): AsyncGenerator<CompactRecord> {
 		this.flush();
-		if (this.fd !== null) closeSync(this.fd);
-		this.fd = null;
+		try {
+			detachAndClose(this, this.io.close);
+		} catch (err) {
+			throw new SpoolIntegrityError(`month buffer close failed (${ioErrorName(err)})`);
+		}
 		const input = createReadStream(this.file, { encoding: 'utf8' });
 		const lines = createInterface({ input, crlfDelay: Infinity });
+		let read = 0;
 		try {
-			for await (const line of lines) if (line !== '') yield JSON.parse(line) as CompactRecord;
+			for await (const line of lines) {
+				if (line === '') continue;
+				let r: CompactRecord;
+				try {
+					r = JSON.parse(line) as CompactRecord;
+				} catch {
+					throw new SpoolIntegrityError('a month buffer line could not be read back');
+				}
+				read++;
+				yield r;
+			}
+		} catch (err) {
+			throw err instanceof SpoolIntegrityError ? err : new SpoolIntegrityError(`month buffer read failed (${ioErrorName(err)})`);
 		} finally {
 			lines.close();
 			input.destroy();
 		}
+		if (read !== this.written) {
+			throw new SpoolIntegrityError(`${read} of a month's ${this.written} records were read back`);
+		}
 	}
 
+	/**
+	 * Detach first, then always try to remove the directory (td-bb214e). A
+	 * cleanup failure is a sanitized, retryable SpoolIntegrityError (never a raw
+	 * error with a local path).
+	 */
 	close(): void {
-		if (this.fd !== null) closeSync(this.fd);
-		this.fd = null;
-		rmSync(this.dir, { recursive: true, force: true });
+		try {
+			closeAndRemove(this, this.dir, this.io.close, this.io.remove);
+		} catch (err) {
+			throw new SpoolIntegrityError(`month buffer cleanup failed (${ioErrorName(err)})`);
+		}
+	}
+
+	/**
+	 * Cleanup in a finally (CODEX1 code review round 2 F4): with an error
+	 * already on its way, a cleanup failure is swallowed so the original error
+	 * (and its retryability) survives; without one, it is thrown, sanitized.
+	 */
+	closeAfter(pending: unknown): void {
+		if (pending === undefined) {
+			this.close();
+			return;
+		}
+		try {
+			this.close();
+		} catch {
+			// The original error wins.
+		}
 	}
 }
 
@@ -175,8 +234,9 @@ export async function readSlice(
 	for (let read = 1; read <= SLICE_READS; read++) {
 		const count = await client.count(q, signal);
 		if (count > SOS_CURSOR_MAX) throw new OversizeSlice(`${where}: ${count} reports is over SOS's ${SOS_CURSOR_MAX} cursor limit`, count);
-		const buffer = new MonthBuffer(opts.bufferDir ?? tmpdir());
+		const buffer = new MonthBuffer(opts.bufferDir ?? tmpdir(), opts.bufferIo);
 		let ok = false;
+		let pending: unknown = undefined;
 		try {
 			const first = await client.page(q, null, take, signal);
 			if (first.total > SOS_CURSOR_MAX) throw new OversizeSlice(`${where}: ${first.total} reports is over SOS's ${SOS_CURSOR_MAX} cursor limit`, first.total);
@@ -210,7 +270,9 @@ export async function readSlice(
 					const c = compactRecord(raw);
 					if (c !== 'absent' && (c === 'undated' || c.date < q.from || c.date > q.to)) {
 						throw new SosError(
-							`${where}: sighting ${id} has ${c === 'undated' ? 'no readable date' : `the date ${c.date}`}; not publishing a month that would lose it`,
+							// td-bb214e (CODEX1 code review F1): failure reasons reach /fail and the
+							// card, so they never carry a sighting number.
+							`${where}: a sighting has ${c === 'undated' ? 'no readable date' : `the date ${c.date}`}; not publishing a month that would lose it`,
 							true
 						);
 					}
@@ -220,7 +282,7 @@ export async function readSlice(
 						repeats++;
 						if (before !== sig) {
 							changed = true;
-							why = `sighting ${id} came back changed within one read`;
+							why = 'a sighting came back changed within one read';
 							break;
 						}
 						continue;
@@ -250,8 +312,11 @@ export async function readSlice(
 			if (changed) continue;
 			ok = true;
 			return { buffer, evidence: { from: q.from, to: q.to, count, total: first.total, pages, reads: read, repeats, absent: buffer.absent } };
+		} catch (err) {
+			pending = err;
+			throw err;
 		} finally {
-			if (!ok) buffer.close();
+			if (!ok) buffer.closeAfter(pending);
 		}
 	}
 	throw new SosError(`${where} never read back whole (${why}); try again later`, true);
@@ -277,9 +342,7 @@ export async function readCounty(
 		spool?.reset();
 		const agg = new CountyAggregate(regionCode, name, window, spool ? (row) => spool.write(row) : null, {
 			sourceLabel: 'Artportalen',
-			locale: LOCALE,
-			recentKeepDays: RECENT_KEEP_DAYS_SE,
-			strictRecent: true
+			locale: LOCALE
 		});
 		const evidence: SliceEvidence[] = [];
 		// Sighting numbers are integers well under 2^53: a number set is a
@@ -304,6 +367,7 @@ export async function readCounty(
 				continue;
 			}
 			const { buffer, evidence: ev } = slice;
+			let pending: unknown = undefined;
 			try {
 				evidence.push(ev);
 				// Every id the month listed, absent ones too, against every month
@@ -314,14 +378,24 @@ export async function readCounty(
 					const n = Number(id);
 					if (seen.has(n)) {
 						moved = true;
-						why = `sighting ${id} turned up in two months`;
+						why = 'a sighting turned up in two months';
 						break;
 					}
 					seen.add(n);
 				}
-				if (!moved) for await (const r of buffer.records()) agg.add(r);
+				if (!moved) {
+					// td-bb214e: an accepted slice yields one record per distinct
+					// present sighting, read back from disk in full.
+					if (buffer.written !== buffer.ids.size - buffer.absent) {
+						throw new SpoolIntegrityError(`a month buffered ${buffer.written} of ${buffer.ids.size - buffer.absent} records`);
+					}
+					for await (const r of buffer.records()) agg.add(r);
+				}
+			} catch (err) {
+				pending = err;
+				throw err;
 			} finally {
-				buffer.close();
+				buffer.closeAfter(pending);
 			}
 			if (moved) break;
 		}

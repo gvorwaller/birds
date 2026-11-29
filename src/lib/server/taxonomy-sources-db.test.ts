@@ -214,13 +214,9 @@ describe.skipIf(!dbUp)('taxonomy refresh re-matches external sources (td-493c58)
 			);
 		await rec('2', NAME('alpha'), `${R}:p3`, 1);
 		await rec('7', NAME('alpha'), `${R}:p4`, 2);
-		// A recent report of T2 at p1 (already counted) carries the old code.
-		await query(
-			`INSERT INTO external_recent_reports (source_id, region_code, upstream_record_id, place_key, upstream_taxon_id, canonical_name,
-			                                      species_code, observed_on, locality, generalized, record_url, load_id)
-			 VALUES ($1, $2, $3, $4, '2', $5, $6, '2026-10-20', 'Fixture', false, 'https://example.org/r', $7)`,
-			[SRC, R, `recent-${tag}`, `${R}:p1`, NAME('alpha'), B, loadId]
-		);
+		// td-bb214e (CODEX1 round 4 F4): a record of T2 at p1, a place already counted.
+		// Its species comes from the joined taxon row, which the rematch moves.
+		await rec('2', NAME('alpha'), `${R}:p1`, 3);
 	});
 
 	afterEach(async () => {
@@ -288,14 +284,19 @@ describe.skipIf(!dbUp)('taxonomy refresh re-matches external sources (td-493c58)
 		expect([moved.old_com_name, moved.new_com_name]).toEqual(['Fixture alpha', 'Fixture alpha']);
 		const lost = (await sourceChanges(runId)).find((c) => c.upstream_taxon_id === '3')!;
 		expect(lost.old_com_name).toBe('Fixture gone');
-		// The derived rows follow: monthly species rows and the recent report's code.
+		// The derived rows follow: monthly species rows and the records' joined code.
 		const derived = await query<{ species_code: string; n: number }>(
 			`SELECT species_code, count(*)::int AS n FROM external_place_month_species WHERE source_id = $1 GROUP BY 1 ORDER BY 1`,
 			[SRC]
 		);
 		expect(derived.rows.map((r) => r.species_code)).toEqual([A, C, F].sort());
-		const recent = await query<{ species_code: string }>(`SELECT species_code FROM external_recent_reports WHERE source_id = $1`, [SRC]);
-		expect(recent.rows).toEqual([{ species_code: C }]);
+		const joined = await query<{ species_code: string }>(
+			`SELECT DISTINCT t.species_code FROM external_records r
+			   JOIN external_taxa t USING (source_id, upstream_taxon_id, canonical_name)
+			  WHERE r.source_id = $1 AND r.upstream_record_id = $2`,
+			[SRC, `rec-${tag}-3`]
+		);
+		expect(joined.rows).toEqual([{ species_code: C }]);
 		const unmatched = await query<{ upstream_taxon_id: string; reason: string }>(
 			`SELECT upstream_taxon_id, reason FROM external_unmatched WHERE source_id = $1`,
 			[SRC]

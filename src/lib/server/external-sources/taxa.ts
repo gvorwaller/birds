@@ -284,11 +284,8 @@ export async function deriveSpecies(db: Db, sourceId: string, regionCode: string
 		   SELECT upstream_taxon_id, canonical_name FROM external_taxon_month
 		    WHERE source_id = $1 AND ($2::text IS NULL OR region_code = $2)
 		   UNION ALL
-		   SELECT upstream_taxon_id, canonical_name FROM external_recent_reports
-		    WHERE source_id = $1 AND ($2::text IS NULL OR region_code = $2)
-		   UNION ALL
-		   -- A taxon may be held only in records (reported after the window and
-		   -- before the last 14 days): it is matched and listed too (CODEX1 td-769300 F3).
+		   -- A taxon may be held only in records (reported after the window):
+		   -- it is matched and listed too (CODEX1 td-769300 F3).
 		   SELECT upstream_taxon_id, canonical_name FROM external_taxa WHERE source_id = $1 AND rank <> 'OTHER'
 		 ) t`,
 		[sourceId, regionCode]
@@ -309,32 +306,21 @@ export async function deriveSpecies(db: Db, sourceId: string, regionCode: string
 		  GROUP BY tm.source_id, tm.region_code, tm.place_key, m.code, tm.month`,
 		[sourceId, regionCode, ids, names, codes]
 	);
-	await db.query(
-		`UPDATE external_recent_reports r SET species_code = m.code
-		   FROM unnest($3::text[], $4::text[], $5::text[]) AS m(id, name, code)
-		  WHERE r.source_id = $1 AND ($2::text IS NULL OR r.region_code = $2)
-		    AND r.upstream_taxon_id = m.id AND r.canonical_name = m.name
-		    AND r.species_code IS DISTINCT FROM m.code`,
-		[sourceId, regionCode, ids, names, codes]
-	);
 	await db.query(`DELETE FROM external_unmatched WHERE ${scope}`, [sourceId, regionCode]);
 	// Reports come from the region-level place only, so a county's municipal
 	// rows are not counted twice. A taxon outside the window's counts is
-	// listed with its records (which include the recent ones), else with its
-	// recent reports; the three sources are never added together.
+	// listed with its records; the two sources are never added together.
+	// td-bb214e: Latest reports reads the records too, so there is no
+	// separate recent-reports table any more.
 	await db.query(
 		`INSERT INTO external_unmatched (source_id, region_code, upstream_taxon_id, canonical_name, reason, reports, load_id)
 		 SELECT u.source_id, u.region_code, u.upstream_taxon_id, MIN(u.canonical_name), MIN(m.reason),
-		        COALESCE(SUM(u.reports) FILTER (WHERE u.kind = 'taxon'), SUM(u.reports) FILTER (WHERE u.kind = 'record'), SUM(u.reports)),
+		        COALESCE(SUM(u.reports) FILTER (WHERE u.kind = 'taxon'), SUM(u.reports) FILTER (WHERE u.kind = 'record')),
 		        MIN(u.load_id::text)::uuid
 		   FROM (
 		     SELECT source_id, region_code, upstream_taxon_id, canonical_name, reports::bigint AS reports, load_id, 'taxon' AS kind
 		       FROM external_taxon_month
 		      WHERE source_id = $1 AND ($2::text IS NULL OR region_code = $2) AND place_key = region_code
-		     UNION ALL
-		     SELECT source_id, region_code, upstream_taxon_id, canonical_name, 1, load_id, 'recent'
-		       FROM external_recent_reports
-		      WHERE source_id = $1 AND ($2::text IS NULL OR region_code = $2)
 		     UNION ALL
 		     SELECT r.source_id, r.region_code, r.upstream_taxon_id, r.canonical_name, COUNT(*), MIN(r.load_id::text)::uuid, 'record'
 		       FROM external_records r

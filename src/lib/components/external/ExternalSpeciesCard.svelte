@@ -7,6 +7,7 @@
 	 * never "likely" or "frequency"; "no reports" never means "not there".
 	 */
 	import { enhance } from '$app/forms';
+	import { goto } from '$app/navigation';
 	import { jobsPoll } from '$lib/job-poll.svelte';
 	import { watchExternalLoads } from '$lib/external-watch.svelte';
 	import { mapsPlaceUrl } from '$lib/geo';
@@ -15,13 +16,16 @@
 	import {
 		MONTH_LONG,
 		externalRegionHref,
+		latestCaption,
 		monthCaption,
 		reportDate,
 		reportsText,
+		restrictedLabel,
 		tripPlanHref,
 		whereWhenHref,
 		windowLabel
 	} from '$lib/external-reports';
+	import { LATEST_WINDOW_DAYS, latestOptionLabel, type LatestChoice } from '$lib/time-windows';
 	import ReportMonthStrip from './ReportMonthStrip.svelte';
 	import ExternalAttribution from './ExternalAttribution.svelte';
 
@@ -32,6 +36,9 @@
 		regionName,
 		canLoad,
 		monthHref,
+		latestHref,
+		formParams = [],
+		actionHref = (name: string) => `?/${name}`,
 		result = null
 	}: {
 		cards: ExternalSpeciesCard[];
@@ -41,6 +48,12 @@
 		canLoad: boolean;
 		/** The page's own URL with ?month= set; keeps every other parameter. */
 		monthHref: (month: number) => string;
+		/** td-bb214e: the page's own URL with the Latest window chosen; every other parameter kept. */
+		latestHref: (choice: LatestChoice) => string;
+		/** The page's content parameters without `latest`, for the no-JS Window form. */
+		formParams?: [string, string][];
+		/** A same-page POST action URL that keeps the page's content parameters. */
+		actionHref?: (name: string) => string;
 		result?: { externalQueued?: ExternalQueued; externalError?: string; regionCode?: string | null } | null;
 	} = $props();
 
@@ -66,8 +79,16 @@
 	}
 
 	/** The source's locality usually names its municipality already ("Finneset, Kabelvåg, Vågan, No"). */
-	function whereText(r: { locality: string; place: string | null }): string {
-		return r.place && !r.locality.includes(r.place) ? `${r.locality}, ${r.place}` : r.locality;
+	function whereText(locality: string, place: string | null): string {
+		return place && !locality.includes(place) ? `${locality}, ${place}` : locality;
+	}
+
+	const LATEST_CHOICES: LatestChoice[] = ['newest', ...LATEST_WINDOW_DAYS];
+
+	function chooseLatest(e: Event) {
+		const v = (e.currentTarget as HTMLSelectElement).value;
+		const choice = LATEST_CHOICES.find((ch) => String(ch) === v) ?? 'newest';
+		void goto(latestHref(choice), { keepFocus: true, noScroll: true });
 	}
 
 	function submitter(key: string) {
@@ -95,13 +116,16 @@
 			<p>No {c.source.name} reports are loaded for {regionName} yet.</p>
 		{:else}
 			{#if total === 0}
+				<!-- td-bb214e: count-derived sentences speak of the monthly counts, which can
+				     leave out a report Latest lists (a rank-less sighting). -->
 				<p>
-					No reports of {speciesName} in {regionName} in {windowLabel(c.published.windowStart, c.published.windowEnd)}.
-					Some sensitive species are hidden by the source, so this doesn't mean it isn't there.
+					The monthly counts for {regionName} in {windowLabel(c.published.windowStart, c.published.windowEnd)} include
+					no reports identified as {speciesName}. Some sensitive species are hidden by the source, so this doesn't mean
+					it isn't there.{#if c.latest.length > 0}{' '}Reports of it still appear under Latest reports below.{/if}
 				</p>
 			{:else}
 				<p class="lead">
-					{reportsText(total)} of {speciesName} in {regionName},
+					{reportsText(total)} of {speciesName} in the monthly counts for {regionName},
 					{windowLabel(c.published.windowStart, c.published.windowEnd)}. Each cell adds up that month across the whole window.
 				</p>
 				<ReportMonthStrip
@@ -111,14 +135,14 @@
 					label="{speciesName} reports in {regionName}, by month"
 				/>
 				<p class="caption" aria-live="polite">
-					{monthCaption(c.months[c.month - 1], c.monthTotals[c.month - 1], c.month, regionName)}
+					{monthCaption(c.months[c.month - 1], c.monthTotals[c.month - 1], c.month, regionName, speciesName)}
 				</p>
 
 				<h3>Where in {MONTH_LONG[c.month - 1]}</h3>
 				{#if c.placesScope === 'window'}
 					<p class="muted small">
-						No reports in {MONTH_LONG[c.month - 1]}. These are the municipalities with the most reports across the
-						whole window.
+						The monthly counts have no reports of it in {MONTH_LONG[c.month - 1]}.{#if c.places.length > 0}{' '}These are
+							the municipalities with the most counted reports across the whole window.{/if}
 					</p>
 				{/if}
 				{#if c.places.length > 0}
@@ -135,27 +159,48 @@
 					</ol>
 				{:else if c.placesScope === 'month'}
 					<p class="muted small">
-						The {MONTH_LONG[c.month - 1]} reports are placed only at county level, with no municipality given.
+						The monthly counts place its {MONTH_LONG[c.month - 1]} reports only at county level, with no municipality
+						given.
 					</p>
 				{:else}
-					<p class="muted small">Every report of it is placed only at county level.</p>
+					<p class="muted small">The monthly counts place every report of it only at county level.</p>
 				{/if}
 			{/if}
 
-			<!-- Shown even with no reports in the window: the latest two weeks
-			     lie after it (CODEX1 F1, e.g. a Pine Bunting this October). -->
-			<h3>Latest reports</h3>
-			{#if c.published?.recent?.truncated && c.published.recent.from}
-				<!-- CODEX1 R4: the county had more reports than the cap in its last two
-				     weeks, so only the newest were kept; say which days. -->
-				<p class="muted small partial">
-					{regionName} had more reports in its last two weeks than are kept, so this shows only those from
-					{reportDate(c.published.recent.from)}{c.published.recent.to ? ` to ${reportDate(c.published.recent.to)}` : ''}; an
-					earlier report of this species in those two weeks may be missing.
-				</p>
-			{/if}
+			<!-- Shown even with no reports in the counted months: reports after the
+			     window's last complete month are listed too (CODEX1 F1). td-bb214e: read
+			     from every stored report, with a Window choice. -->
+			<div class="latest-head">
+				<h3>Latest reports</h3>
+				{#if c.latestControls}
+					<form method="GET" action="#ext-reports-{c.source.id}" class="latest-form">
+						{#each formParams as [k, v], n (n)}
+							<input type="hidden" name={k} value={v} />
+						{/each}
+						<label>
+							<span>Window</span>
+							<select name="latest" onchange={chooseLatest}>
+								{#each LATEST_CHOICES as ch (ch)}
+									<option value={String(ch)} selected={c.latestChoice === ch}>{latestOptionLabel(ch)}</option>
+								{/each}
+							</select>
+						</label>
+						<noscript><button type="submit" class="secondary">Show</button></noscript>
+					</form>
+				{/if}
+			</div>
+			<p class="muted small" aria-live="polite">
+				{latestCaption({
+					choice: c.latestChoice,
+					shown: c.latest.length,
+					total: c.latestTotal,
+					regionName,
+					end: c.latestControls ? c.published.coverage.end : null,
+					basis: c.published.coverage.kind === 'omitted' ? c.published.coverage.basis : null,
+					partialFrom: c.latestPartialFrom
+				})}
+			</p>
 			{#if c.latest.length > 0}
-				<p class="muted small">From the last 14 days with reports when {regionName} was loaded, newest first.</p>
 				<ul class="latest">
 					{#each c.latest as r (r.id)}
 						<li>
@@ -163,27 +208,38 @@
 								<strong>{reportDate(r.observedOn)}</strong>
 								<span>{r.count != null ? `${r.count.toLocaleString('en-US')} counted` : 'count not given'}</span>
 							</div>
-							<div class="rline">{whereText(r)}</div>
-							{#if r.observer}<div class="rline muted">{r.observer}</div>{/if}
-							<div class="ractions">
-								<a href={r.url} target="_blank" rel="noopener">Sighting ↗</a>
-								{#if r.lat != null && r.lon != null}
-									<a href={mapsPlaceUrl(r.lat, r.lon)} target="_blank" rel="noopener">📍 Map</a>
-									<a href={tripPlanHref(r.locality, r.lat, r.lon)}>Add to trip</a>
-								{:else}
-									<a href={mapsPlaceUrl({ name: placeQuery(c, whereText(r)) })} target="_blank" rel="noopener"
+							{#if r.restricted}
+								<div class="rline">{r.place}</div>
+								<div class="rline muted">{restrictedLabel(c.source.id, c.source.name)}</div>
+								<div class="ractions">
+									<a href={mapsPlaceUrl({ name: placeQuery(c, r.municipality) })} target="_blank" rel="noopener"
 										>📍 Map</a
 									>
-								{/if}
-							</div>
+								</div>
+							{:else}
+								<div class="rline">{whereText(r.locality ?? '', r.place)}</div>
+								{#if r.observer}<div class="rline muted">{r.observer}</div>{/if}
+								<div class="ractions">
+									{#if r.url}<a href={r.url} target="_blank" rel="noopener">Sighting ↗</a>{/if}
+									{#if r.lat != null && r.lon != null}
+										<a href={mapsPlaceUrl(r.lat, r.lon)} target="_blank" rel="noopener">📍 Map</a>
+										<a href={tripPlanHref(r.locality ?? '', r.lat, r.lon)}>Add to trip</a>
+									{:else if r.coarse}
+										<a href={mapsPlaceUrl({ name: placeQuery(c, r.municipality) })} target="_blank" rel="noopener"
+											>📍 Map</a
+										>
+									{:else}
+										<a
+											href={mapsPlaceUrl({ name: placeQuery(c, whereText(r.locality ?? '', r.place)) })}
+											target="_blank"
+											rel="noopener">📍 Map</a
+										>
+									{/if}
+								</div>
+							{/if}
 						</li>
 					{/each}
 				</ul>
-			{:else}
-				<p class="muted small">
-					None {c.published?.recent?.truncated ? 'among the reports kept' : 'listed from the last 14 days with reports'} when
-					{regionName} was loaded. Protected or blurred reports are never listed, so this isn't proof there were none.
-				</p>
 			{/if}
 			<p class="more">
 				<a href={whereWhenHref(c.source.id, regionCode, { month: c.month, seen: 'all' })}
@@ -211,7 +267,7 @@
 			<p class="small not-open">Loading {c.source.name} reports for {regionName} isn't open yet.</p>
 		{:else if canLoad && !status}
 			{@const key = c.source.id}
-			<form method="POST" action="?/queueExternalLoad" use:enhance={submitter(key)}>
+			<form method="POST" action={actionHref('queueExternalLoad')} class="reload-form" use:enhance={submitter(key)}>
 				<input type="hidden" name="source_id" value={c.source.id} />
 				<input type="hidden" name="region_code" value={regionCode} />
 				<button type="submit" class={c.published ? 'secondary' : 'primary'} disabled={sending !== null}>
@@ -327,8 +383,36 @@
 		flex-wrap: wrap;
 		font-size: 0.9rem;
 	}
-	form {
+	.reload-form {
 		margin-top: 12px;
+	}
+	.latest-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		justify-content: space-between;
+		gap: 4px 12px;
+		margin: 16px 0 6px;
+	}
+	.latest-head h3 {
+		margin: 0;
+	}
+	.latest-form {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		gap: 8px;
+	}
+	.latest-form label {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		font-size: 0.85rem;
+	}
+	.latest-form select {
+		min-height: 48px;
+		font-size: 16px;
+		max-width: 100%;
 	}
 	.more {
 		margin: 8px 0 0;

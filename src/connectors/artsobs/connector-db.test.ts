@@ -245,15 +245,15 @@ describe('Norway connector → real ingest API → birds_test', () => {
 		);
 		expect(observers.rows.map((o) => o.observer)).toEqual(['Observer D', 'Observer A', 'Observer B', 'Observer C']);
 		expect(observers.rows[0].days).toBe(40);
-		// Recent reports name the party; connector notes are kept.
-		const recent = await query<{ observed_on: string; observer: string | null }>(
-			`SELECT observed_on::text, observer FROM external_recent_reports WHERE source_id = $1 ORDER BY observed_on DESC`,
+		// td-bb214e: the reports after the window are records naming the party;
+		// connector notes are kept.
+		const after = await query<{ observed_on: string; observers: string[] }>(
+			`SELECT observed_on::text, observers FROM external_records
+			  WHERE source_id = $1 AND observed_on > '2026-09-30' ORDER BY observed_on DESC`,
 			[SRC]
 		);
-		expect(recent.rows).toEqual([
-			{ observed_on: '2026-10-08', observer: 'Observer A' },
-			{ observed_on: '2026-10-01', observer: 'Observer A' }
-		]);
+		expect(after.rows.map((r) => r.observed_on)).toEqual(expect.arrayContaining(['2026-10-08', '2026-10-01']));
+		expect(after.rows.every((r) => r.observers.includes('Observer A'))).toBe(true);
 		const notes = await query<{ code: string }>(`SELECT DISTINCT code FROM external_load_diagnostics WHERE load_id = $1`, [loadId]);
 		expect(notes.rows.map((r) => r.code)).toEqual(expect.arrayContaining(['non_species_taxon', 'no_municipality', 'no_uncertainty']));
 		// Localities: pins carry coordinates, text rows never do.
