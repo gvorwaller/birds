@@ -17,6 +17,7 @@
  * - `freeze`: the page stopped answering for FREEZE_MS or more while visible,
  *   then recovered.
  */
+import { redactPath } from "./redact-path";
 export const STALL_KINDS = ["slow", "superseded", "unfinished", "reloaded", "lost", "freeze"] as const;
 export type StallKind = (typeof STALL_KINDS)[number];
 export const NAV_TYPES = ["link", "goto", "popstate", "form"] as const;
@@ -87,7 +88,44 @@ export function routeOrNull(v: unknown): string | null {
   return typeof v === "string" && v.length <= 200 && ROUTE_ID.test(v) ? v : null;
 }
 export function pathOrNull(v: unknown): string | null {
-  return typeof v === "string" && v.length <= 200 && PATH.test(v) ? v : null;
+  if (typeof v !== "string") return null;
+  // td-4acf1a: a credential in the path (a trip field sheet's share token)
+  // is blanked before the path is queued in the browser or stored.
+  const p = redactPath(v);
+  return p.length <= 200 && PATH.test(p) ? p : null;
+}
+
+// label=value, label: value, "label": "value" — any label containing a credential word
+// (api_key, access_token, Authorization…), quoted or not; the value goes, the label stays.
+// A label is tried only where a word starts (the leading group), not at every character.
+const CREDENTIAL_LABEL =
+  /(^|[^A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]*(?:token|key|passw(?:or)?d|pwd|secret|auth|session|cookie|credential|signature)[A-Za-z0-9_.-]*)\2(\s*[=:]\s*)(?:(?:bearer|basic)\s+)?("(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|[^\s,;&}\]]+)/gi;
+// Inside one decoded token: a credential label, its separator, and a value
+// that starts within the token. A bare "label=" ending the token is left for
+// the whole-message pass, which then takes a value after a space (CODEX1 round 7).
+const CREDENTIAL_IN_TOKEN = /([A-Za-z0-9_.-]*(?:token|key|passw(?:or)?d|pwd|secret|auth|session|cookie|credential|signature)[A-Za-z0-9_.-]*["']?\s*[=:]\s*)(\S.*)$/i;
+
+/** Whether `value` (which opens with quote `q`) closes it, skipping escaped characters. */
+function closesQuote(value: string, q: string): boolean {
+  for (let i = 1; i < value.length; i++) {
+    if (value[i] === "\\") i++;
+    else if (value[i] === q) return true;
+  }
+  return false;
+}
+
+/** The in-token cut, unless a quoted value runs on past this token (CODEX1 round 8). */
+function cutCredentialInToken(d: string): string {
+  return d.replace(CREDENTIAL_IN_TOKEN, (whole, head: string, value: string) => {
+    const q = value[0];
+    // An opening quote with no closing one in this token: the value goes on
+    // past the space. Leave it whole for the message-wide pass, which reads
+    // a quoted value to its closing quote (or to the end of the text).
+    // An escaped quote (\") doesn't close it, as in the message-wide matcher
+    // (CODEX1 round 9).
+    if ((q === '"' || q === "'") && !closesQuote(value, q)) return whole;
+    return `${head}…`;
+  });
 }
 
 /**
@@ -102,18 +140,46 @@ export function cleanError(v: unknown): string {
   } catch {
     return "";
   }
+  const url = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/?#]*([^\s?#]*)[^\s]*/gi;
   return text
     .slice(0, MAX_RAW_ERROR_CHARS)
     .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/?#]*([^\s?#]*)[^\s]*/gi, "$1")
+    // Web addresses cut to their path, and any query blanked, on the RAW text
+    // first: decoding %20 before this would turn part of a query into
+    // ordinary words (td-4acf1a, CODEX1 round 5).
+    .replace(url, "$1")
     .replace(/\?[^\s]*/g, "?…")
-    // label=value, label: value, "label": "value" — any label containing a credential word
-    // (api_key, access_token, Authorization…), quoted or not; the value goes, the label stays.
-    .replace(
-      // A label is tried only where a word starts (the leading group), not at every character.
-      /(^|[^A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]*(?:token|key|passw(?:or)?d|pwd|secret|auth|session|cookie|credential|signature)[A-Za-z0-9_.-]*)\2(\s*[=:]\s*)(?:(?:bearer|basic)\s+)?("(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|[^\s,;&}\]]+)/gi,
-      "$1$2$3$2$4…",
-    )
+    // Credential values go while their raw boundary still holds: an encoded
+    // multiword value has no spaces yet (CODEX1 round 6).
+    .replace(CREDENTIAL_LABEL, "$1$2$3$2$4…")
+    // Then each whitespace-separated token holding percent-escapes is decoded
+    // WHOLE (CODEX1 rounds 3–5), so an encoded share path or credential meets
+    // the same rules as plain text. A token that won't decode is dropped,
+    // never kept in its reversible form; a query or fragment that decoding
+    // reveals (%3F, %23) is cut to the end of that token, spaces and all.
+    .replace(/\S*%[0-9A-Fa-f]{2}\S*/g, (token) => {
+      let d: string;
+      try {
+        d = decodeURIComponent(token);
+      } catch {
+        return "…";
+      }
+      d = d.replace(/[\u0000-\u001f\u007f]+/g, " ");
+      const cut = d.search(/[?#]/);
+      if (cut >= 0) d = `${d.slice(0, cut)}?…`;
+      // A credential label that decoding revealed takes the rest of the token
+      // with it, spaces and all (CODEX1 round 6).
+      return cutCredentialInToken(d);
+    })
+    // A whole web address that decoding revealed is cut to its path as well.
+    .replace(url, "$1")
+    // td-4acf1a (CODEX1 re-review #8): a trip field-sheet path in error text
+    // loses its token like toPath does, and any long token-like run (an
+    // encoded spelling's token, an account-link token) is blanked too.
+    .replace(/\/share\/trip\/[^\s/?#"'`)]+/gi, "/share/trip/redacted")
+    .replace(/[A-Za-z0-9_-]{32,}/g, "…")
+    // And once more for a label=value that only decoding spelled out.
+    .replace(CREDENTIAL_LABEL, "$1$2$3$2$4…")
     .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 …")
     .trim()
     .slice(0, MAX_ERROR_CHARS);

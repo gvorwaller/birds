@@ -30,11 +30,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 			total: 0,
 			fetchedAt: null,
 			photoPoints: [],
-			canEdit: locals.user!.role !== 'viewer'
+			canEdit: locals.user!.role === 'admin'
 		};
 	}
 
-	await refreshGalleryIfStale();
+	// Only an admin's visit refreshes the one shared photo index (td-4acf1a,
+	// CODEX1 re-review #6); everyone else reads the cached index as it is.
+	if (locals.user!.role === 'admin') await refreshGalleryIfStale();
 	const links = await allPhotoLinks();
 
 	const groups = new Map<string, SpeciesGroup>();
@@ -84,12 +86,15 @@ export const load: PageServerLoad = async ({ locals }) => {
 		fetchedAt: newest.rows[0]?.newest ?? null,
 		photoPoints,
 		hasGallery: true,
-		canEdit: locals.user!.role !== 'viewer'
+		// Sync and overrides change the one shared photo index: admins only
+		// (td-4acf1a, CODEX1 code #6).
+		canEdit: locals.user!.role === 'admin'
 	};
 };
 
 export const actions: Actions = {
 	refresh: async ({ locals }) => {
+		if (locals.user!.role !== 'admin') return fail(403, { error: 'Only an admin can sync the shared photo gallery.' });
 		if (!(await ownerGalleryUrl(locals.user!.id))) {
 			return fail(403, { error: 'No photo source is configured for your account.' });
 		}
@@ -104,6 +109,7 @@ export const actions: Actions = {
 	},
 
 	override: async ({ locals, request }) => {
+		if (locals.user!.role !== 'admin') return fail(403, { error: 'Only an admin can change photo matches.' });
 		if (!(await ownerGalleryUrl(locals.user!.id))) {
 			return fail(403, { error: 'No photo source is configured for your account.' });
 		}

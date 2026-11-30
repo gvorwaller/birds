@@ -869,15 +869,19 @@
     </details>
   {/if}
 
-  {#if !data.hasApiKey}
+  <!-- td-4acf1a: until both the key and the life list are in, point at Get
+       started (viewers keep their own line: the data is the owner's). -->
+  {#if isViewer ? !data.hasApiKey : !data.hasApiKey || data.seenCount === 0}
     <details class="card" open>
       <summary><h2>Get set up</h2></summary>
       <p class="muted">
         {#if isViewer}
           Live eBird data isn't available on this account right now.
         {:else}
-          Add your eBird API key in <a href="/settings">Settings</a> to see your
-          needs and notable reports.
+          {#if !data.hasApiKey}Add your free eBird API key and your life list{:else}Bring in your life list{/if}
+          to see your needs and notable reports.
+          {#if data.seenCount === 0}Until your life list is in, every bird shows as one you need.{/if}
+          <a href="/welcome">Get started</a>
         {/if}
       </p>
     </details>

@@ -831,6 +831,9 @@ async function hubInventoryData(
     hasApiKey: !!apiKey,
     hasLogin,
     isViewer,
+    // td-4acf1a: who may cancel which job (admin: any; others: their own).
+    isAdmin: locals.user?.role === "admin",
+    myUserId: locals.user?.id ?? null,
     nextEnrichmentScanAt: nextScan.rows[0]?.next_retry_at ?? null,
   };
 }

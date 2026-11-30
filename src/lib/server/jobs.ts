@@ -644,13 +644,19 @@ export async function hasActiveJob(dedupKey: string): Promise<boolean> {
  */
 export async function requestCancel(
 	jobId: number,
-	requestedBy: number
-): Promise<'cancelled' | 'flagged' | 'noop'> {
+	requestedBy: number,
+	opts: { ownJobsOnly?: boolean } = {}
+): Promise<'cancelled' | 'flagged' | 'noop' | 'not_yours'> {
+	// ownJobsOnly (td-4acf1a, CODEX1 code #4): a non-admin may cancel only a job
+	// they started. The owner test is IN the UPDATE, so a row that appears or
+	// changes between any earlier read and this write can't slip past it.
+	const ownerOnly = opts.ownJobsOnly ? requestedBy : null;
 	// System-recurring singletons are not cancellable (CODEX1 plan #2): the
 	// scheduler chain must not be killable from the hub; disable the feature
-	// in Settings instead. Reconciliation would resurrect it regardless.
-	const typeRow = await query<{ type: string }>(`SELECT type FROM jobs WHERE id = $1`, [jobId]);
-	if (typeRow.rows[0] && RECURRING_TYPES.has(typeRow.rows[0].type)) return 'noop';
+	// in Settings instead. Reconciliation would resurrect it regardless. Both
+	// exclusions live in the UPDATE (CODEX1 td-4acf1a re-review #4), and a
+	// zero-row result is classified afterwards: someone else's job → not_yours
+	// before anything else, recurring or not.
 	const r = await boundedQueueWrite(
 		jobId,
 		'requestCancel',
@@ -661,8 +667,10 @@ export async function requestCancel(
 				    finished_at = CASE WHEN status = 'pending' THEN NOW() ELSE finished_at END,
 				    cancel_requested = CASE WHEN status = 'running' THEN TRUE ELSE cancel_requested END
 				  WHERE id = $1 AND status IN ('pending', 'running')
+				    AND ($2::int IS NULL OR requested_by IS NOT DISTINCT FROM $2::int)
+				    AND type <> ALL($3::text[])
 				  RETURNING status`,
-				[jobId]
+				[jobId, ownerOnly, [...RECURRING_TYPES]]
 			),
 		{ retry: false }
 	);
@@ -672,6 +680,12 @@ export async function requestCancel(
 		return 'cancelled';
 	}
 	if (final === 'running') return 'flagged';
+	if (ownerOnly != null) {
+		// Nothing changed: say "not yours" only when the job exists and isn't
+		// theirs (requested_by never changes after insert); otherwise noop.
+		const who = await query<{ requested_by: number | null }>(`SELECT requested_by FROM jobs WHERE id = $1`, [jobId]);
+		if (who.rows[0] && who.rows[0].requested_by !== ownerOnly) return 'not_yours';
+	}
 	return 'noop';
 }
 

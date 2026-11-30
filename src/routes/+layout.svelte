@@ -27,6 +27,10 @@
 	let previousBodyOverflow: string | null = null;
 	const drawerId = 'navigation-drawer';
 	let isViewer = $derived(data.user?.role === 'viewer');
+	// td-4acf1a: the account-link pages carry their link only in memory, so
+	// they draw no app chrome even when signed in — one tap on Home or More
+	// would lose the link.
+	let chrome = $derived(!!data.user && !/^\/(join|invite)\/?$/.test($page.url.pathname));
 	$effect(() => {
 		const id = data.user?.theme ?? DEFAULT_THEME;
 		const theme = themeDefinition(id);
@@ -370,7 +374,7 @@
 
 <NavProgress />
 
-{#if data.user}
+{#if chrome}
 	<nav class="top-nav" bind:this={topNav}>
 		<button
 			class="hamburger"
@@ -439,7 +443,7 @@
 				</a>
 			</nav>
 			<div class="drawer-foot">
-				<div class="who">Signed in as {data.user.display_name}{isViewer ? ' · read-only' : ''}</div>
+				<div class="who">Signed in as {data.user?.display_name}{isViewer ? ' · read-only' : ''}</div>
 				<form method="POST" action="/login?/logout">
 					<button type="submit" class="signout">Sign out</button>
 				</form>
@@ -448,19 +452,19 @@
 	{/if}
 {/if}
 
-<main bind:this={appMain} class:with-nav={!!data.user}>
-	{#if isViewer}
+<main bind:this={appMain} class:with-nav={chrome}>
+	{#if isViewer && chrome}
 		<div class="ro-banner">👀 Read-only family view — exploring Gaylon's birds.</div>
 	{/if}
-	{#if data.user && activeJob && !$page.url.pathname.startsWith('/forecast')}
+	{#if chrome && activeJob && !$page.url.pathname.startsWith('/forecast')}
 		<a class="job-chip" href={jobChipHref}>⏳ {jobChipText}</a>
-	{:else if data.user && quietJobs.length > 0 && !$page.url.pathname.startsWith('/forecast')}
+	{:else if chrome && quietJobs.length > 0 && !$page.url.pathname.startsWith('/forecast')}
 		<a class="job-chip quiet-job" href="/forecast/data#background-work">Background work is paused or scheduled ({quietJobs.length})</a>
 	{/if}
 	{@render children()}
 </main>
 
-{#if data.user}
+{#if chrome}
 	<nav class="bottom-nav" bind:this={bottomNav} use:pinFixedBars>
 		{#each primaryItems as item (item.href)}
 			<a

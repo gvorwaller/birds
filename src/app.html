@@ -11,6 +11,41 @@
 		<meta name="apple-mobile-web-app-capable" content="yes" />
 		<meta name="apple-mobile-web-app-title" content="birds" />
 		<title>birds</title>
+		<script>
+			// td-4acf1a: an account link carries its token in the fragment
+			// (/join#t=…, /invite#t=…), which never reaches the server. Take it
+			// out of the address bar and history BEFORE SvelteKit starts (Kit
+			// records the URL it hydrates from in history.state), keeping it only
+			// in memory for the page to pick up.
+			(function () {
+				function linkPage() {
+					var p = location.pathname.replace(/\/$/, '');
+					return (p === '/join' || p === '/invite') && location.hash.indexOf('#t=') === 0;
+				}
+				try {
+					if (linkPage()) {
+						window.__birdsLinkToken = location.hash.slice(3);
+						history.replaceState(history.state, '', location.pathname + location.search);
+					}
+					// A second link opened in the same tab on the same page is only a
+					// fragment change, not a new document. Take its token and scrub
+					// the address bar right here, then tell the page, which drops the
+					// old link's state and checks the new one (CODEX1 code review #7).
+					// popstate comes first and SvelteKit reads location.href in its
+					// own popstate handler, so the scrub happens there, in the capture
+					// phase, before Kit sees the URL (re-review round 3);
+					// hashchange is only a fallback for a browser that skips popstate.
+					var takeNewLink = function () {
+						if (!linkPage()) return;
+						window.__birdsLinkToken = location.hash.slice(3);
+						history.replaceState(history.state, '', location.pathname + location.search);
+						window.dispatchEvent(new Event('birds:link-token'));
+					};
+					window.addEventListener('popstate', takeNewLink, true);
+					window.addEventListener('hashchange', takeNewLink, true);
+				} catch (e) {}
+			})();
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

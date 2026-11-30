@@ -53,15 +53,18 @@ const ROUTE_FEATURES: [prefix: string, feature: UsageFeature][] = [
   ["/special-interest", "study"],
   ["/alerts", "alerts"],
   ["/settings", "settings"],
+  // td-4acf1a: Get started is part of setting an account up.
+  ["/welcome", "settings"],
   ["/help", "help"],
+  ["/privacy", "help"],
   ["/about", "help"],
   ["/admin", "admin"],
 ];
 
-/** Pages that are not a use of the app: signing in and the old /targets
- * redirect. Only pages count: the browser reports a page it finished showing
+/** Pages that are not a use of the app: signing in, using an account link
+ * (td-4acf1a: /join, /invite) and the old /targets redirect. Only pages count: the browser reports a page it finished showing
  * (src/lib/usage-report.ts), never an endpoint. */
-const UNCOUNTED_ROUTES = new Set(["/login", "/targets"]);
+const UNCOUNTED_ROUTES = new Set(["/login", "/join", "/invite", "/targets"]);
 
 /** The section a page route belongs to, or null for an uncounted route. */
 export function usageFeatureFor(routeId: string | null): UsageFeature | null {

@@ -253,8 +253,8 @@
     if (q) jobsPoll.track(q.jobId);
   });
 
-  // Cancel is destructive AND communal (any non-viewer can cancel anyone's
-  // load) → modal confirmation per cs.md (GROK Phase-1 review #3).
+  // Cancel is destructive → modal confirmation per cs.md (GROK Phase-1
+  // review #3). An admin may cancel any job, others only their own (td-4acf1a).
   let cancelTarget = $state<{ id: number; name: string; by: string | null } | null>(null);
   function confirmCancel() {
     if (!cancelTarget) return;
@@ -1882,7 +1882,7 @@
                 {jobPresentationText(j.presentation, j.progress)}
                 {#if j.presentation?.state === "waiting" || j.presentation?.state === "retry-scheduled"}&nbsp;(attempt {j.attempts} of {j.maxAttempts}){/if}
               </span>
-              {#if !data.isViewer && j.presentation?.state !== "cancelling" && !recurringJobTypes.has(j.type)}
+              {#if !data.isViewer && (data.isAdmin || j.requestedBy === data.myUserId) && j.presentation?.state !== "cancelling" && !recurringJobTypes.has(j.type)}
                 <!-- The recurring scan singleton is not cancellable (server
                      noops it too) — need alerts are disabled in Settings. -->
                 <button

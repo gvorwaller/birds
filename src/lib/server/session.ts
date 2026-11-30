@@ -10,15 +10,23 @@ function newToken(): string {
 	return randomBytes(32).toString('base64url');
 }
 
-export async function createSession(userId: number): Promise<string> {
+/**
+ * `client`: insert inside the caller's transaction (td-4acf1a), so the session
+ * exists only if the account change it belongs to commits. Set the cookie
+ * only after that commit.
+ */
+export async function createSession(userId: number, client?: Queryable): Promise<string> {
 	const id = newToken();
 	const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
-	await query(`INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)`, [
-		id,
-		userId,
-		expiresAt
-	]);
+	const sql = `INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)`;
+	if (client) await client.query(sql, [id, userId, expiresAt]);
+	else await query(sql, [id, userId, expiresAt]);
 	return id;
+}
+
+/** A pg client or pool: anything with `query`. */
+export interface Queryable {
+	query: (text: string, values?: unknown[]) => Promise<unknown>;
 }
 
 export interface SessionUser {

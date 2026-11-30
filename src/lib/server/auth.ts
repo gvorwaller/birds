@@ -12,11 +12,29 @@ export async function hashPassword(password: string): Promise<string> {
 	return argon2.hash(password, ARGON2_OPTS);
 }
 
+/** The verifier itself failed (not a wrong password): retry later, charge nothing. */
+export class PasswordCheckError extends Error {
+	constructor(cause: unknown) {
+		super(`password check failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+		this.name = 'PasswordCheckError';
+	}
+}
+
+// An argon2 PHC string. Anything else stored as a hash can never match.
+const ARGON2_HASH = /^\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/;
+
+/**
+ * true or false for a right or wrong password. A stored value that isn't an
+ * argon2 hash is simply false. A failure of the verifier on a well-formed
+ * hash throws PasswordCheckError (td-4acf1a, CODEX1 re-review #10), so the
+ * caller can answer "try again" instead of "wrong password" and charge no try.
+ */
 export async function verifyPassword(hash: string, password: string): Promise<boolean> {
+	if (!ARGON2_HASH.test(hash)) return false;
 	try {
 		return await argon2.verify(hash, password);
-	} catch { // stale-safe: password verify; never under a claim
-		return false;
+	} catch (err) { // stale-safe: password verify; never under a claim; rethrown as a classified error
+		throw new PasswordCheckError(err);
 	}
 }
 

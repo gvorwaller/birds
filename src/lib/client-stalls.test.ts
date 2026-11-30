@@ -86,6 +86,10 @@ describe("cleanError redaction", () => {
     // The 1000-character raw cut lands just after a backslash inside the quoted value.
     cutAtBackslash('{"token":"abc def CANARY_DANGLING ', '"'),
     cutAtBackslash("{'token':'abc def CANARY_DANGLING_SINGLE ", "'"),
+    // td-4acf1a (CODEX1 re-review #8): trip field-sheet tokens in error text.
+    "Failed to fetch https://birds.gaylon.photos/share/trip/CANARY_SHARE_ABS",
+    "TypeError: Load failed /share/trip/CANARY_SHARE_REL",
+    "GET /sh%61re/trip/CANARYCANARYCANARYCANARYCANARYCANARY01 failed",
   ];
 
   it("blanks credential values in JSON, query and header forms, through the cleaner and the endpoint's parser", () => {
@@ -97,6 +101,44 @@ describe("cleanError redaction", () => {
       expect(parsed?.errors.join(" "), text).not.toMatch(/CANARY/);
     }
     expect(cleanError('failed response {"token":"CANARY_A"}')).toBe('failed response {"token":…}');
+  });
+
+  // td-4acf1a (CODEX1 rounds 3–4): encoded spellings, with exact results at
+  // both boundaries (the browser's cleaner and the endpoint's parser), so an
+  // unchanged encoded credential can't pass by not spelling "CANARY".
+  it("percent-encoded share paths and credentials come out redacted, or dropped if undecodable", () => {
+    const cases: [string, string][] = [
+      ["GET /%73%68%61%72%65/%74%72%69%70/%43%41%4E%41%52%59%5F%45%4E%43 failed", "GET /share/trip/redacted failed"],
+      ["Failed https://birds.gaylon.photos/share%2Ftrip%2F%43%41%4E%41%52%59%5F%45%4E%43%32", "Failed /share/trip/redacted"],
+      // Malformed UTF-8 in the same run as an encoded credential: the run goes.
+      ["Load failed /x/%C0%43%41%4E%41%52%59%5F%42%41%44 end", "Load failed … end"],
+      // A query with an encoded space stays wholly blanked (CODEX1 round 5).
+      ["GET https://birds.gaylon.photos/hotspots?q=West%20Pond failed", "GET /hotspots failed"],
+      ["GET /hotspots?q=West%20Pond&key=abc%20def failed", "GET /hotspots?… failed"],
+      // A query hidden behind %3F is cut once decoding reveals it.
+      ["GET /hotspots%3Fq%3DWest%20Pond failed", "GET /hotspots?… failed"],
+      // An encoded multiword credential, label plain or itself encoded (CODEX1 round 6).
+      ["login failed password=Hunter%20two%20three end", "login failed password=… end"],
+      ["login failed %70assword=Hunter%20two%20three end", "login failed password=… end"],
+      ["login failed api%5Fkey%3Dabc%20def%20ghi end", "login failed api_key=… end"],
+      // An encoded label ending at its separator, the value after a space (CODEX1 round 7).
+      ["login failed %70assword%3D Hunter2 end", "login failed password= … end"],
+      ['login failed %70assword%3D "Hunter two" end', "login failed password= … end"],
+      // A quoted value that opens inside the encoded token and runs on past a space (CODEX1 round 8).
+      ['login failed %70assword%3D%22Hunter two three" end', "login failed password=… end"],
+      ["login failed %70assword%3D%27Hunter two' end", "login failed password=… end"],
+      // Opened and closed within the token: cut there, the rest of the message stays.
+      ['login failed %70assword%3D%22Hunter%22 end', "login failed password=… end"],
+      // An escaped quote inside the token doesn't close the value (CODEX1 round 9).
+      ['login failed %70assword%3D%22a%5C%22b two three" end', "login failed password=… end"],
+    ];
+    for (const [raw, want] of cases) {
+      expect(cleanError(raw), raw).toBe(want);
+      const parsed = parseStallEvent({ ...good, errors: [cleanError(raw)] }, NOW);
+      expect(parsed?.errors, raw).toEqual([want]);
+      // The ingestion boundary alone (a client that skipped cleaning).
+      expect(parseStallEvent({ ...good, errors: [raw] }, NOW)?.errors, raw).toEqual([want]);
+    }
     expect(cleanError("api_key=CANARY_C access_token=CANARY_D")).toBe("api_key=… access_token=…");
   });
 

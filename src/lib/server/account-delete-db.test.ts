@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { env } from "$env/dynamic/private";
 import { query, withTransaction } from "$lib/db";
-import { deleteAccount } from "./account-delete";
+import { deleteAccount, deleteOwnAccount } from "./account-delete";
 import { listJobs } from "./jobs";
 
 const tag = randomUUID().replaceAll("-", "").slice(0, 8);
@@ -203,5 +203,44 @@ describe("deleteAccount (td-12bd33)", () => {
     await expect(query("DELETE FROM users WHERE id = $1", [target.id])).rejects.toMatchObject({ code: "23514" });
     expect(await exists(target.id)).toBe(true);
     expect(await jobRow(queued)).toEqual({ status: "pending", requested_by: target.id });
+  });
+});
+
+describe("td-4acf1a: Delete my account, and admins deleting each other", () => {
+  it("an ordinary account deletes itself, with the same confirmation", async () => {
+    const me = await account("selfuser");
+    expect(await deleteOwnAccount(me.id, "not-my-name")).toEqual({ ok: false, reason: "confirm" });
+    expect(await exists(me.id)).toBe(true);
+    const r = await deleteOwnAccount(me.id, me.username);
+    expect(r).toMatchObject({ ok: true, username: me.username });
+    expect(await exists(me.id)).toBe(false);
+  });
+
+  it("admin and viewer accounts can't delete themselves", async () => {
+    const adm = await account("selfadm", "admin");
+    const owner = await account("selfown");
+    const viewer = await account("selfview", "viewer", owner.id);
+    expect(await deleteOwnAccount(adm.id, adm.username)).toEqual({ ok: false, reason: "not_allowed" });
+    expect(await deleteOwnAccount(viewer.id, viewer.username)).toEqual({ ok: false, reason: "not_allowed" });
+    expect(await exists(adm.id)).toBe(true);
+    expect(await exists(viewer.id)).toBe(true);
+  });
+
+  it("still refuses an account a viewer displays", async () => {
+    const owner = await account("selfshown");
+    await account("selfshownviewer", "viewer", owner.id);
+    expect(await deleteOwnAccount(owner.id, owner.username)).toMatchObject({ ok: false, reason: "viewers" });
+  });
+
+  it("two admins deleting each other at the same moment: exactly one deletion happens", async () => {
+    const a = await account("mutuala", "admin");
+    const b = await account("mutualb", "admin");
+    const rs = await Promise.all([
+      deleteAccount(a.id, b.id, b.username),
+      deleteAccount(b.id, a.id, a.username),
+    ]);
+    expect(rs.filter((r) => r.ok)).toHaveLength(1);
+    expect(rs.find((r) => !r.ok)).toEqual({ ok: false, reason: "actor_gone" });
+    expect([await exists(a.id), await exists(b.id)].filter(Boolean)).toHaveLength(1);
   });
 });

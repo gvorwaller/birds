@@ -26,6 +26,11 @@ describe("isPublicPath", () => {
     expect(isPublicPath("/api/internal/trip-places")).toBe(true);
   });
 
+  it("td-4acf1a: Privacy and the account-link pages are public, exactly", () => {
+    for (const p of ["/privacy", "/join", "/invite"]) expect(isPublicPath(p), p).toBe(true);
+    for (const p of ["/privacyx", "/join/abc", "/invite/abc", "/joins", "/welcome"]) expect(isPublicPath(p), p).toBe(false);
+  });
+
   it("everything else stays private — including lookalikes", () => {
     for (const p of ["/", "/trips", "/trips/7", "/settings/appearance", "/loginx", "/api/healthz", "/sharex/y"]) {
       expect(isPublicPath(p), p).toBe(false);

@@ -390,6 +390,18 @@ describe.runIf(dbUp)("cancel round-trip", () => {
     expect(await requestCancel(a.jobId, userId)).toBe("noop");
     expect((await getJob(a.jobId))?.status).toBe("succeeded");
   });
+  // td-4acf1a (CODEX1 code #4): the owner rule is part of the UPDATE itself.
+  it("own-jobs-only: another account's job is not_yours and stays pending; the owner's cancels", async () => {
+    const a = await enqueueJob(params());
+    expect(await requestCancel(a.jobId, -1, { ownJobsOnly: true })).toBe("not_yours");
+    expect((await getJob(a.jobId))?.status).toBe("pending");
+    expect(await requestCancel(a.jobId, userId, { ownJobsOnly: true })).toBe("cancelled");
+    expect((await getJob(a.jobId))?.status).toBe("cancelled");
+  });
+
+  it("own-jobs-only: a job that doesn't exist is a noop, not a refusal", async () => {
+    expect(await requestCancel(2_000_000_000, userId, { ownJobsOnly: true })).toBe("noop");
+  });
 });
 
 describe.runIf(dbUp)("cancel at the terminalization boundary (CODEX1 re-re-review)", () => {
@@ -707,6 +719,10 @@ describe.runIf(dbUp)("recurring primitives (need-alert scheduler)", () => {
   it("requestCancel noops for the recurring type (CODEX1 plan #2)", async () => {
     const { jobId } = await enqueueJob(recurParams("JOBTEST cancel-guard"));
     expect(await requestCancel(jobId, userId)).toBe("noop");
+    // td-4acf1a re-review #4: the owner still gets a noop; anyone else is told
+    // it isn't theirs, recurring or not. Nothing changes either way.
+    expect(await requestCancel(jobId, userId, { ownJobsOnly: true })).toBe("noop");
+    expect(await requestCancel(jobId, -1, { ownJobsOnly: true })).toBe("not_yours");
     expect((await getJob(jobId))?.status).toBe("pending");
     await query(`UPDATE jobs SET status='cancelled', finished_at=NOW() WHERE id=$1`, [jobId]);
   });

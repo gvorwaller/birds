@@ -1,6 +1,10 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { deserialize, enhance } from "$app/forms";
   import Badge from "$components/Badge.svelte";
+  import GroupLinks from "$components/admin/GroupLinks.svelte";
+  import LinkDialog, { type LinkDialogData } from "$components/admin/LinkDialog.svelte";
+  import type { SubmitFunction } from "@sveltejs/kit";
   import MapPicker, { type PickedLocation } from "$components/MapPicker.svelte";
   import { invalidateAll } from "$app/navigation";
   import { page } from "$app/state";
@@ -93,6 +97,9 @@
 
   async function enrollThisDevice() {
     pushMessage = "";
+    // Fixed now, before the permission prompt: the save is refused if a
+    // different account is signed in by the time it lands (CODEX1).
+    const accountId = String(data.accountId);
     if (!data.vapidPublicKey) {
       pushMessage = "Push isn't configured on the server (missing VAPID keys).";
       return;
@@ -119,6 +126,7 @@
       const body = new FormData();
       body.set("subscription", JSON.stringify(subscription.toJSON()));
       body.set("device_label", thisDeviceLabel());
+      body.set("accountId", accountId);
       // deserialize, not res.ok: a SvelteKit action fail() arrives as
       // HTTP 200 {type:"failure"} under this fetch's content negotiation —
       // res.ok alone reported rejected saves as enrolled (GROK).
@@ -156,6 +164,37 @@
   // updates, but reset() runs after and Svelte's tracked value already
   // matches, so the revert sticks visually). Secret forms keep the default
   // reset so password fields clear after save.
+  // td-4acf1a: the one-time link dialog. The link is kept in component state
+  // from the action's own result, so nothing can navigate it away.
+  let linkShown = $state<LinkDialogData | null>(null);
+  let linkOpener = $state<HTMLElement | null>(null);
+  // Each link opens the dialog once per page: the enhanced submit shows it
+  // with its opener; a plain POST (tapped before the page finished loading)
+  // shows it from the page's form result, so a one-time link is never lost.
+  let shownLink = "";
+  function showLink(d: LinkDialogData, opener: HTMLElement | null) {
+    if (d.link === shownLink) return;
+    shownLink = d.link;
+    linkOpener = opener;
+    linkShown = d;
+  }
+  $effect(() => {
+    const d = form && "linkDialog" in form ? (form.linkDialog as LinkDialogData | undefined) : undefined;
+    if (d) untrack(() => showLink(d, null));
+  });
+  function linkAction(name: string): SubmitFunction {
+    return ({ submitter }) => {
+      busy = `link:${name}`;
+      return async ({ result, update }) => {
+        if (result.type === "success" && result.data?.linkDialog) {
+          showLink(result.data.linkDialog as LinkDialogData, submitter as HTMLElement | null);
+        }
+        await update();
+        busy = "";
+      };
+    };
+  }
+
   function track(name: string, opts?: { reset?: boolean }) {
     return () => {
       busy = name;
@@ -177,6 +216,11 @@
 
 <div class="page">
   <header class="page-head">
+    <!-- td-4acf1a: Get started's step 3 sends people here; only that exact
+         return target is honoured, so no other URL can ride along. -->
+    {#if page.url.searchParams.get("returnTo") === "/welcome"}
+      <a class="back-link" href="/welcome#step-3">← Back to Get started</a>
+    {/if}
     <h1>Settings</h1>
     <p class="sub">{userTab ? "Account usage and user management" : "Appearance, life-list sharing, eBird credentials, Birds of the World, home location, and syncs"}</p>
   </header>
@@ -187,6 +231,19 @@
   {#if form && "error" in form && form.error}
     <section class="card"><p class="err" role="alert">{form.error}</p></section>
   {/if}
+  <!-- td-4acf1a (CODEX1 code #12): with JavaScript off, a link made by a
+       plain form post is shown here, in the page itself, instead of in the
+       dialog (which needs a script to open). -->
+  {#if form && "linkDialog" in form && form.linkDialog}
+    {@const l = form.linkDialog as LinkDialogData}
+    <noscript>
+      <section class="card">
+        <h2>{l.kind === "group" ? `Group link for ${l.label}` : `Link for ${l.displayName}`}</h2>
+        <p><strong>Shown only now.</strong> Copy it and send it from your own Mail. It expires {new Date(l.expiresAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.</p>
+        <label class="field"><span>Link</span><input type="text" readonly value={l.link} /></label>
+      </section>
+    </noscript>
+  {/if}
 
   {#if data.isAdmin}
     <nav class="settings-tabs" aria-label="Settings sections">
@@ -196,6 +253,66 @@
   {/if}
 
   {#if !userTab}
+  <!-- td-4acf1a: Account — password, email, and leaving. First on My settings. -->
+  <section class="card" id="account" aria-labelledby="account-title">
+    <h2 id="account-title">Account</h2>
+    <p class="sub2">Signed in as <strong>{data.account.username}</strong>.</p>
+
+    <details class="add-user account-fold">
+      <summary>Change password…</summary>
+      <form method="POST" action="?/change_password" use:enhance={track("password")} class="create-form">
+        <input type="hidden" name="accountId" value={data.accountId} />
+        <input type="text" name="username" autocomplete="username" value={data.account.username} hidden readonly />
+        <label><span>Current password</span><input type="password" name="current_password" autocomplete="current-password" required /></label>
+        <label
+          ><span>New password</span><input type="password" name="new_password" autocomplete="new-password" minlength="8" required
+          /><small>At least 8 characters.</small></label
+        >
+        <label><span>New password again</span><input type="password" name="confirm_password" autocomplete="new-password" minlength="8" required /></label>
+        <button type="submit" disabled={busy === "password"}>{busy === "password" ? "Changing…" : "Change password"}</button>
+      </form>
+    </details>
+
+    <details class="add-user account-fold">
+      <summary>Email{data.account.email ? `: ${data.account.email}` : " (none)"}…</summary>
+      <form method="POST" action="?/save_email" use:enhance={track("email", { reset: false })} class="create-form">
+        <input type="hidden" name="accountId" value={data.accountId} />
+        <label
+          ><span>Email (optional)</span><input
+            type="email"
+            name="email"
+            inputmode="email"
+            autocomplete="email"
+            value={data.account.email ?? ""}
+          /><small
+            >Only so Gaylon can recognize your account if you need help. It isn't verified, and Birds never sends email.</small
+          ></label
+        >
+        <button type="submit" disabled={busy === "email"}>Save email</button>
+      </form>
+    </details>
+
+    {#if data.account.role === "user"}
+      <details class="delete-user account-fold">
+        <summary>Delete my account…</summary>
+        <p class="delete-note">
+          Deletes your account and everything in it: your life list, trips, eBird sign-in, alerts, and Viewed and
+          Special interest lists. You're signed out. This can't be undone.
+        </p>
+        <form method="POST" action="?/delete_my_account" use:enhance={track("delete-me")} class="delete-form">
+          <input type="hidden" name="accountId" value={data.accountId} />
+          <label>
+            <span>Type <strong>{data.account.username}</strong> to confirm</span>
+            <input type="text" name="confirm_username" autocomplete="off" autocapitalize="off" spellcheck="false" required />
+          </label>
+          <button type="submit" class="delete-button" disabled={busy === "delete-me"}>Delete my account</button>
+        </form>
+      </details>
+    {:else if data.account.role === "admin"}
+      <p class="sub2">Another admin removes an admin account.</p>
+    {/if}
+  </section>
+
   <section class="card">
     <h2>Appearance</h2>
     <p>Choose Light, Dark, Forest, Ocean, or Warm Paper for your account.</p>
@@ -205,8 +322,8 @@
   <section class="card" id="life-list-sharing">
     <h2>Life-list sharing</h2>
     <p class="muted" id="life-sharing-description">
-      Allow other signed-in Birds users to browse your species, first-seen dates,
-      locations, map pins, and checklist links. Your name appears in the Life list
+      Allow every Birds member — including birders you don't know — to browse
+      your species, first-seen dates, locations, map pins, and checklist links. Your name appears in the Life list
       picker. They can view your list but cannot change it. Sharing starts off;
       you can turn it off here at any time. Existing family access is separate.
     </p>
@@ -237,6 +354,7 @@
       >. Stored encrypted; used for taxonomy, recent observations, and notables.
     </p>
     <form method="POST" action="?/save_api_key" use:enhance={track("key")}>
+        <input type="hidden" name="accountId" value={data.accountId} />
       <input
         type="text"
         name="api_key"
@@ -256,6 +374,7 @@
           action="?/reveal_api_key"
           use:enhance={track("revealkey")}
         >
+        <input type="hidden" name="accountId" value={data.accountId} />
           <button type="submit" class="link" disabled={busy === "revealkey"}
             >Reveal key</button
           >
@@ -265,6 +384,7 @@
           action="?/clear_api_key"
           use:enhance={track("clearkey")}
         >
+        <input type="hidden" name="accountId" value={data.accountId} />
           <button
             type="submit"
             class="link danger"
@@ -298,6 +418,7 @@
       </p>
     {/if}
     <form method="POST" action="?/save_login" use:enhance={track("login")}>
+        <input type="hidden" name="accountId" value={data.accountId} />
       <input
         type="text"
         name="ebird_username"
@@ -324,6 +445,7 @@
         action="?/test_login"
         use:enhance={track("testlogin")}
       >
+        <input type="hidden" name="accountId" value={data.accountId} />
         <button
           type="submit"
           disabled={busy === "testlogin" || !data.ebird.login_set}
@@ -336,6 +458,7 @@
         action="?/sync_lifelist"
         use:enhance={track("lifelist")}
       >
+        <input type="hidden" name="accountId" value={data.accountId} />
         <button
           type="submit"
           disabled={busy === "lifelist" || !data.ebird.login_set}
@@ -351,6 +474,7 @@
           action="?/clear_login"
           use:enhance={track("clearlogin")}
         >
+        <input type="hidden" name="accountId" value={data.accountId} />
           <button
             type="submit"
             class="link danger"
@@ -389,6 +513,7 @@
         enctype="multipart/form-data"
         use:enhance={track("csv")}
       >
+        <input type="hidden" name="accountId" value={data.accountId} />
         <input type="file" name="csv" accept=".csv,text/csv" />
         <button type="submit" disabled={busy === "csv"}>Import CSV</button>
       </form>
@@ -415,7 +540,7 @@
     </form>
   </section>
 
-  <section class="card">
+  <section class="card" id="home-location">
     <h2>Home location</h2>
     <p class="muted">
       Used for distances and the Home view. Search a place or tap the map to
@@ -441,6 +566,7 @@
       use:enhance={track("home")}
       class="savehome"
     >
+        <input type="hidden" name="accountId" value={data.accountId} />
       <input
         type="hidden"
         name="home_lat"
@@ -472,6 +598,11 @@
             : "Save home"}
       </button>
     </form>
+    <!-- td-4acf1a (AGY4 #8): the page-top link is far above the map; the
+         way back sits here too, under Save home. -->
+    {#if page.url.searchParams.get("returnTo") === "/welcome"}
+      <a class="back-link" href="/welcome#step-3">← Back to Get started</a>
+    {/if}
   </section>
 
   <section class="card">
@@ -487,6 +618,7 @@
       use:enhance={track("radius", { reset: false })}
       class="radius-form"
     >
+        <input type="hidden" name="accountId" value={data.accountId} />
       <label>
         <span>Default radius</span>
         <select name="near_me_radius_km">
@@ -561,6 +693,7 @@
               action="?/remove_push_sub"
               use:enhance={track(`rm-${d.key}`)}
             >
+              <input type="hidden" name="accountId" value={data.accountId} />
               <input type="hidden" name="device_key" value={d.key} />
               <button type="submit" class="danger dev-remove" disabled={busy === `rm-${d.key}`}>
                 {busy === `rm-${d.key}` ? "Removing…" : "Remove"}
@@ -577,6 +710,7 @@
       use:enhance={track("alerts", { reset: false })}
       class="alerts-form"
     >
+        <input type="hidden" name="accountId" value={data.accountId} />
       <label>
         <span>Alert radius</span>
         <select name="radius_km">
@@ -615,6 +749,7 @@
         {busy === "alerts" ? "Saving…" : "Save alerts"}
       </button>
       <form method="POST" action="?/test_push" use:enhance={track("testpush")}>
+        <input type="hidden" name="accountId" value={data.accountId} />
         <button type="submit" class="secondary" disabled={busy === "testpush"}>
           {busy === "testpush" ? "Sending…" : "Send test notification"}
         </button>
@@ -671,21 +806,24 @@
               ).toLocaleString()}{/if}
           </div>
         </div>
-        <form
-          method="POST"
-          action="?/sync_gallery"
-          use:enhance={track("gallery")}
-        >
-          <button type="submit" disabled={busy === "gallery"}>
-            {busy === "gallery" ? "Syncing…" : "⟳ Sync"}
-          </button>
-        </form>
+        {#if data.isAdmin}
+          <form
+            method="POST"
+            action="?/sync_gallery"
+            use:enhance={track("gallery")}
+          >
+            <button type="submit" disabled={busy === "gallery"}>
+              {busy === "gallery" ? "Syncing…" : "⟳ Sync"}
+            </button>
+          </form>
+        {/if}
       </div>
     {/if}
   </section>
 
   <section class="card">
     <h2>Tools &amp; data</h2>
+    {#if data.isAdmin}
     <div class="obs">
       <div class="grow">
         <div class="name">eBird response cache</div>
@@ -708,6 +846,7 @@
         </button>
       </form>
     </div>
+    {/if}
     <div class="obs">
       <div class="grow">
         <div class="name">At a glance</div>
@@ -724,27 +863,51 @@
   {/if}
 
   {#if userTab}
-    <section class="card">
-      <h2>Usage by user</h2>
-      <p class="muted">Saved life-list species and trips belong to each account. Last login is the most recent sign-in recorded for that account.</p>
-      {#each data.users as u (u.id)}
-        <div class="obs">
-          <div class="grow">
-            <div class="name">{u.display_name} <span class="muted">@{u.username}</span></div>
-            <div class="meta">{u.seen_count.toLocaleString()} life-list species · {u.trip_count.toLocaleString()} trips · {u.last_login_at ? `last login ${new Date(u.last_login_at).toLocaleDateString()}` : "never logged in"}</div>
-          </div>
-        </div>
-      {/each}
+    <GroupLinks links={data.signupLinks} onlink={showLink} />
+
+    <section class="card" aria-labelledby="invite-title">
+      <h2 id="invite-title">Invite someone</h2>
+      <p class="sub2">
+        Makes an ordinary account and a one-time link for them to set their own password. You send the link
+        from your own Mail.
+      </p>
+      <form method="POST" action="?tab=users&/invite_user" use:enhance={linkAction("invite")} class="create-form stacked">
+        <label><span>Their name</span><input type="text" name="display_name" maxlength="60" required /></label>
+        <label
+          ><span>Username</span><input
+            type="text"
+            name="username"
+            maxlength="32"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            oninput={(e) => (e.currentTarget.value = e.currentTarget.value.toLowerCase())}
+            required
+          /><small>3–32 characters: lowercase letters, numbers or underscores.</small></label
+        >
+        <label
+          ><span>Email (optional)</span><input
+            type="email"
+            name="email"
+            inputmode="email"
+            autocomplete="off"
+          /><small>Fills in To: in Mail. Birds never sends email.</small></label
+        >
+        <button type="submit" disabled={busy === "link:invite"}
+          >{busy === "link:invite" ? "Inviting…" : "Invite"}</button
+        >
+      </form>
     </section>
+
     <section class="card">
       <h2>Users</h2>
       <p class="sub2">
-        Provision accounts and choose which owner's life list each read-only
-        viewer displays. Viewed and Special interest remain personal to the
-        viewer.
+        Everyone with a Birds account. Life-list species and trips belong to each account. Viewers read the life
+        list of the owner you choose; Viewed and Special interest stay personal to the viewer.
       </p>
       {#each data.users as u (u.id)}
         {@const viewers = data.users.filter((v) => v.views_user_id === u.id)}
+        {@const signedIn = !!u.last_login_at}
         <div class="obs user-row">
           <div class="grow">
             <div class="name">
@@ -758,27 +921,54 @@
               {#if u.has_gallery}<Badge kind="seen" label="gallery" />{/if}
             </div>
             <div class="meta">
-              {#if u.last_login_at}last login {new Date(
-                  u.last_login_at,
-                ).toLocaleDateString()}{:else}never logged in{/if}
+              {#if u.email}{u.email} (unverified) · {/if}{#if u.joined_label}joined via {u.joined_label} · {:else if u.account_origin === "invite"}invited · {/if}{u.seen_count.toLocaleString()} life-list species · {u.trip_count.toLocaleString()}
+              {u.trip_count === 1 ? "trip" : "trips"} ·
+              {#if signedIn}last sign-in {new Date(u.last_login_at as string).toLocaleDateString()}{:else}never signed in{/if}
             </div>
+            {#if u.open_link}
+              <div class="meta">
+                {u.open_link.purpose === "invite" ? "Invite" : "Reset"} link {u.open_link.expired ? "expired" : "open until"}
+                {new Date(u.open_link.expires_at).toLocaleDateString()}
+              </div>
+            {/if}
           </div>
-          <form
-            method="POST"
-            action="?tab=users&/set_user_password"
-            use:enhance={track(`pw-${u.id}`)}
-            class="pw-form"
-          >
-            <input type="hidden" name="user_id" value={u.id} />
-            <input
-              type="password"
-              name="password"
-              placeholder="New password"
-              minlength="8"
-              required
-            />
-            <button type="submit" disabled={busy === `pw-${u.id}`}>Set</button>
-          </form>
+          {#if u.role !== "viewer"}
+            <div class="link-actions">
+              <form method="POST" action="?tab=users&/issue_link" use:enhance={linkAction(`row-${u.id}`)}>
+                <input type="hidden" name="user_id" value={u.id} />
+                <button type="submit" disabled={busy === `link:row-${u.id}`}>
+                  {#if !signedIn}{u.open_link ? "Replace invite link" : "New invite link"}{:else}{u.open_link ? "Replace reset link" : "Reset password link"}{/if}
+                </button>
+              </form>
+              {#if u.open_link}
+                <form method="POST" action="?tab=users&/cancel_link" use:enhance={track(`cancel-${u.id}`)}>
+                  <input type="hidden" name="user_id" value={u.id} />
+                  <button type="submit" class="secondary" disabled={busy === `cancel-${u.id}`}>Cancel link</button>
+                </form>
+              {/if}
+            </div>
+          {/if}
+          <details class="row-fold">
+            <summary>Set password manually…</summary>
+            <form
+              method="POST"
+              action="?tab=users&/set_user_password"
+              use:enhance={track(`pw-${u.id}`)}
+              class="pw-form"
+            >
+              <input type="hidden" name="user_id" value={u.id} />
+              <input
+                type="password"
+                name="password"
+                placeholder="New password"
+                autocomplete="new-password"
+                minlength="8"
+                required
+              />
+              <button type="submit" disabled={busy === `pw-${u.id}`}>Set</button>
+            </form>
+            <p class="delete-note">Signs the account out everywhere and cancels any open link.</p>
+          </details>
           {#if u.role === "viewer"}
             <form
               method="POST"
@@ -851,7 +1041,7 @@
       {/each}
 
       <details class="add-user">
-        <summary>+ Add a user</summary>
+        <summary>Add family viewer or admin (manual password)…</summary>
         <form
           method="POST"
           action="?tab=users&/create_user"
@@ -913,10 +1103,23 @@
     <form method="POST" action="/login?/logout">
       <button type="submit" class="danger">Sign out</button>
     </form>
+    <p class="muted session-links"><a href="/privacy">Privacy</a> — what Birds stores and who sees it.</p>
   </section>
 </div>
 
+<LinkDialog value={linkShown} opener={linkOpener} onclose={() => (linkShown = null)} />
+
 <style>
+  .session-links {
+    margin-top: 12px;
+  }
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 48px;
+    color: var(--link);
+    font-weight: 600;
+  }
   .settings-tabs {
     display: flex;
     gap: 8px;
@@ -1057,6 +1260,11 @@
   .user-row {
     flex-wrap: wrap;
   }
+  /* A long email or name wraps instead of widening the page (AGY4 #3). */
+  .user-row .name,
+  .user-row .meta {
+    overflow-wrap: anywhere;
+  }
   .user-row .name :global(.badge) {
     margin-left: 4px;
   }
@@ -1104,6 +1312,69 @@
     background: var(--danger);
     border-color: var(--danger);
     color: var(--on-danger);
+  }
+  /* td-4acf1a: per-row link actions and the manual-password fold. */
+  .link-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .link-actions form {
+    margin: 0;
+  }
+  .row-fold {
+    width: 100%;
+    margin-top: 0;
+  }
+  .account-fold .create-form {
+    flex-direction: column;
+    align-items: stretch;
+    max-width: 420px;
+  }
+  /* In a column, the row layout's flex-grow would stretch fields tall
+     (AGY4 #1). Invite someone stacks the same way, its button full width on
+     a phone like Create link (AGY4 #7). */
+  .account-fold .create-form label,
+  .account-fold .create-form input,
+  .create-form.stacked label,
+  .create-form.stacked input {
+    flex: 0 0 auto;
+  }
+  .create-form.stacked {
+    flex-direction: column;
+    align-items: stretch;
+    max-width: 420px;
+  }
+  @media (min-width: 641px) {
+    .create-form.stacked button {
+      align-self: flex-start;
+    }
+  }
+  .row-fold summary,
+  .delete-user summary {
+    min-height: 48px;
+  }
+  .create-form small {
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .create-form input {
+    min-height: 48px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+  }
+  @media (max-width: 640px) {
+    .link-actions,
+    .link-actions form,
+    .link-actions button {
+      width: 100%;
+    }
+    .link-actions {
+      flex-direction: column;
+    }
   }
   .add-user {
     margin-top: 12px;

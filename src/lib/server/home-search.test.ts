@@ -288,6 +288,7 @@ describe("Home remembers the last search (birds_test)", () => {
     form.set("home_lat", "44.5");
     form.set("home_lon", "-68.4");
     form.set("home_label", "New QA Home");
+    form.set("accountId", String(owner));
     const result = await settingsActions.save_home({
       locals: { user: { id: owner, role: "user" }, scopeId: owner },
       request: new Request("http://localhost/settings?/save_home", {
@@ -306,5 +307,24 @@ describe("Home remembers the last search (birds_test)", () => {
     });
     expect(data.dist).toBe(SAVED_RADIUS);
     expect(data.back).toBe(7);
+  });
+
+  it("a Settings tab drawn for another account can't save a home here (td-4acf1a)", async () => {
+    const before = await query<{ home_lat: number | null; home_label: string | null }>(
+      "SELECT home_lat, home_label FROM users WHERE id = $1",
+      [owner],
+    );
+    const form = new FormData();
+    form.set("home_lat", "10.5");
+    form.set("home_lon", "10.5");
+    form.set("home_label", "Stale Tab Home");
+    form.set("accountId", String(viewer)); // the page was drawn for someone else
+    const result = await settingsActions.save_home({
+      locals: { user: { id: owner, role: "user" }, scopeId: owner },
+      request: new Request("http://localhost/settings?/save_home", { method: "POST", body: form }),
+    } as never);
+    expect(result).toMatchObject({ status: 409 });
+    const after = await query("SELECT home_lat, home_label FROM users WHERE id = $1", [owner]);
+    expect(after.rows[0]).toEqual(before.rows[0]);
   });
 });

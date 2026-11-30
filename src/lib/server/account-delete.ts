@@ -5,7 +5,9 @@
  * trips, eBird sign-in, alerts, sessions, searches, viewed history and its
  * visit receipts, usage days). The finished jobs it requested stay as history with no requester
  * (migration 0087). Refused when:
- * - the admin targets their own account;
+ * - the admin targets their own account (Settings → Account → Delete my
+ *   account is the separate self-service path, for ordinary accounts only);
+ * - the acting admin's own account is gone, or the target is the last admin;
  * - a viewer displays this account's life list (it would silently fall back to
  *   the viewer's own empty data) — reassign or delete the viewer first;
  * - one of its jobs is running (the worker is using its eBird key);
@@ -32,7 +34,12 @@ export type DeleteAccountRefusal =
   | { reason: "viewers"; viewers: string[] }
   | { reason: "running" }
   | { reason: "system_jobs" }
-  | { reason: "busy" };
+  | { reason: "busy" }
+  /** td-4acf1a: the acting admin's own account is gone (deleted meanwhile). */
+  | { reason: "actor_gone" }
+  | { reason: "last_admin" }
+  /** Delete my account is for ordinary accounts only. */
+  | { reason: "not_allowed" };
 
 export type DeleteAccountResult =
   | { ok: true; username: string; displayName: string; cancelledJobs: number }
@@ -55,6 +62,7 @@ const BUSY_CODES = new Set([
 
 export const DELETE_BOUNDS = Object.freeze({ lockTimeoutMs: 5_000, txTimeoutMs: 30_000 });
 
+/** An admin deletes another account (Settings → User admin). */
 export async function deleteAccount(
   actorId: number,
   targetId: number,
@@ -62,16 +70,54 @@ export async function deleteAccount(
   bounds: { lockTimeoutMs: number; txTimeoutMs: number } = DELETE_BOUNDS,
 ): Promise<DeleteAccountResult> {
   if (targetId === actorId) return { ok: false, reason: "self" };
+  return run(actorId, targetId, typedUsername, bounds, "admin");
+}
+
+/**
+ * Settings → Account → Delete my account (td-4acf1a): an ordinary account
+ * deletes itself. The target is the signed-in account and nothing else; an
+ * admin or viewer account is refused (admins are deleted by another admin,
+ * viewers by an admin).
+ */
+export async function deleteOwnAccount(
+  userId: number,
+  typedUsername: string,
+  bounds: { lockTimeoutMs: number; txTimeoutMs: number } = DELETE_BOUNDS,
+): Promise<DeleteAccountResult> {
+  return run(userId, userId, typedUsername, bounds, "self");
+}
+
+async function run(
+  actorId: number,
+  targetId: number,
+  typedUsername: string,
+  bounds: { lockTimeoutMs: number; txTimeoutMs: number },
+  mode: "admin" | "self",
+): Promise<DeleteAccountResult> {
   try {
     const result = await withTransaction(async (client) => {
       await client.query(`SET LOCAL lock_timeout = '${Math.round(bounds.lockTimeoutMs)}ms'`);
       await client.query(`SET LOCAL transaction_timeout = '${Math.round(bounds.txTimeoutMs)}ms'`);
-      const target = await client.query<{ username: string; display_name: string }>(
-        "SELECT username, display_name FROM users WHERE id = $1 FOR UPDATE",
+      if (mode === "admin") {
+        // td-4acf1a (CODEX1 #5): every admin deletion takes the admin rows in
+        // id order first, then rechecks the actor. Two admins deleting each
+        // other at the same moment run one after the other, and the second
+        // finds its own account gone — so the last admin can never go.
+        const admins = await client.query<{ id: number }>(
+          "SELECT id FROM users WHERE role = 'admin' ORDER BY id FOR UPDATE",
+        );
+        if (!admins.rows.some((a) => a.id === actorId)) throw new Refused({ reason: "actor_gone" });
+        if (admins.rows.length < 2 && admins.rows.some((a) => a.id === targetId)) {
+          throw new Refused({ reason: "last_admin" });
+        }
+      }
+      const target = await client.query<{ username: string; display_name: string; role: string }>(
+        "SELECT username, display_name, role FROM users WHERE id = $1 FOR UPDATE",
         [targetId],
       );
       const row = target.rows[0];
       if (!row) throw new Refused({ reason: "not_found" });
+      if (mode === "self" && row.role !== "user") throw new Refused({ reason: "not_allowed" });
       if (typedUsername.trim().toLowerCase() !== row.username) {
         throw new Refused({ reason: "confirm" });
       }

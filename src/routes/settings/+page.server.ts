@@ -1,18 +1,10 @@
-import { fail } from "@sveltejs/kit";
+import { fail, redirect } from "@sveltejs/kit";
 import type { Actions, PageServerLoad } from "./$types";
 import { query } from "$lib/db";
-import { decryptSecret, encryptSecret } from "$server/crypto";
+import { decryptSecret } from "$server/crypto";
 import { getEbirdApiKey } from "$server/ebird";
-import {
-  importLifeList,
-  parseLifeListCsv,
-  partialImportNote,
-  testEbirdLogin,
-  invalidateEbirdSession,
-} from "$server/ebird-account";
+import { testEbirdLogin, invalidateEbirdSession } from "$server/ebird-account";
 import { syncGallery } from "$server/gallery";
-import { enqueueJob } from "$server/jobs";
-import { dedupKeys } from "$server/job-policy";
 import {
   sendWebPush,
   validPushEndpoint,
@@ -31,8 +23,32 @@ import {
   scanIntervalLabel,
 } from "$lib/need-alerts-policy";
 import { ownerGalleryUrl } from "$server/access";
-import { hashPassword } from "$server/auth";
-import { deleteAccount, type DeleteAccountRefusal } from "$server/account-delete";
+import { hashPassword, PasswordCheckError, verifyPassword } from "$server/auth";
+import { deleteAccount, deleteOwnAccount, type DeleteAccountRefusal } from "$server/account-delete";
+import {
+  AccountClash,
+  cancelLink,
+  cancelSignupLink,
+  cleanEmail,
+  createSignupLink,
+  inviteUser,
+  issueLink,
+  linkUrl,
+  listSignupLinks,
+  passwordProblem,
+  setPasswordByAdmin,
+  USERNAME_RE,
+} from "$server/account-links";
+import { withTransaction } from "$lib/db";
+import { importCsv, queueLifeListSync, saveApiKey, saveEbirdLogin } from "$server/ebird-setup";
+import { createSession, SESSION_COOKIE_NAME } from "$server/session";
+import { SESSION_COOKIE_OPTS } from "../../hooks.server";
+import {
+  ARGON_SLOTS,
+  ARGON_WAIT_MS,
+  guardedAttempt,
+  PASSWORD_CHANGE_PER_USER,
+} from "$server/rate-limit";
 import {
   normalizeNearMeRadiusKm,
   radiusSelectOptionsKm,
@@ -65,14 +81,26 @@ export const load: PageServerLoad = async ({ locals, url }) => {
           last_login_at: string | null;
           seen_count: string;
           trip_count: string;
+          email: string | null;
+          account_origin: string | null;
+          joined_label: string | null;
+          link_purpose: string | null;
+          link_expires_at: Date | null;
+          link_expired: boolean | null;
         }>(
+          // td-4acf1a: email, how the account came to be, and its open link.
           `SELECT u.id, u.username, u.display_name, u.role, u.views_user_id,
                   u.gallery_url, u.last_login_at,
                   COALESCE(seen.n, 0) AS seen_count,
-                  COALESCE(trips.n, 0) AS trip_count
+                  COALESCE(trips.n, 0) AS trip_count,
+                  u.email, u.account_origin, g.label AS joined_label,
+                  l.purpose AS link_purpose, l.expires_at AS link_expires_at,
+                  l.expires_at <= now() AS link_expired
              FROM users u
              LEFT JOIN (SELECT user_id, COUNT(*) AS n FROM seen_species GROUP BY user_id) seen ON seen.user_id = u.id
              LEFT JOIN (SELECT user_id, COUNT(*) AS n FROM trips GROUP BY user_id) trips ON trips.user_id = u.id
+             LEFT JOIN signup_links g ON g.id = u.joined_via
+             LEFT JOIN account_links l ON l.user_id = u.id AND l.used_at IS NULL AND l.revoked_at IS NULL
              ORDER BY u.id`,
         )
       ).rows
@@ -94,6 +122,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     tripStats,
     alertPrefs,
     pushDevices,
+    signupLinks,
+    account,
   ] = await Promise.all([
     query<{
       api_key_set: boolean;
@@ -158,6 +188,11 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       `SELECT endpoint, device_label, created_at::text
          FROM push_subscriptions WHERE user_id = $1
         ORDER BY created_at`,
+      [userId],
+    ),
+    isUserTab ? listSignupLinks() : Promise.resolve([]),
+    query<{ email: string | null; account_origin: string | null }>(
+      `SELECT email, account_origin FROM users WHERE id = $1`,
       [userId],
     ),
   ]);
@@ -236,6 +271,13 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     hasGallery,
     isAdmin,
     selfId: userId,
+    // td-4acf1a: Settings → Account.
+    account: {
+      role: locals.user!.role,
+      username: locals.user!.username,
+      email: account.rows[0]?.email ?? null,
+    },
+    signupLinks,
     viewerOwners,
     users: users.map((u) => ({
       id: u.id,
@@ -247,6 +289,16 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       last_login_at: u.last_login_at,
       seen_count: Number(u.seen_count),
       trip_count: Number(u.trip_count),
+      email: u.email,
+      account_origin: u.account_origin,
+      joined_label: u.joined_label,
+      open_link: u.link_purpose
+        ? {
+            purpose: u.link_purpose as "invite" | "reset",
+            expires_at: (u.link_expires_at as Date).toISOString(),
+            expired: !!u.link_expired,
+          }
+        : null,
     })),
   };
 };
@@ -281,7 +333,26 @@ function deleteRefusal(r: DeleteAccountRefusal) {
       });
     case "busy":
       return fail(409, { error: "A job for this account started while deleting. Nothing was deleted; try again." });
+    case "actor_gone":
+      return fail(409, { error: "Your account changed. Reload Settings. Nothing was deleted." });
+    case "last_admin":
+      return fail(409, { error: "This is the last admin account, so it can't be deleted." });
+    case "not_allowed":
+      return fail(403, { error: "Admin and family-viewer accounts are deleted by an admin. Nothing was deleted." });
   }
+}
+
+/**
+ * td-4acf1a (CODEX1 code #3 and re-review #3): forms that read or write this
+ * account's own eBird setup, home, radius, alerts or push devices carry the
+ * account the page was drawn for (push: the account that started enrolling). A tab left open
+ * across a sign-out and a different sign-in is refused instead of saving
+ * into whoever is signed in now. Same rule as /welcome.
+ */
+function staleAccount(locals: App.Locals, form: FormData) {
+  if (form.get("accountId") !== String(locals.user!.id))
+    return fail(409, { error: "Your account changed. Reload Settings before saving." });
+  return null;
 }
 
 export const actions: Actions = {
@@ -336,52 +407,33 @@ export const actions: Actions = {
     };
   },
   save_api_key: async ({ locals, request }) => {
-    const userId = locals.user!.id;
     const form = await request.formData();
-    const key = (form.get("api_key") ?? "").toString().trim();
-    if (!key)
-      return fail(400, {
-        error: "Enter an eBird API key (ebird.org/api/keygen).",
-      });
-    await ensureEbirdRow(userId);
-    await query(
-      `UPDATE user_ebird SET api_key_enc = $2, updated_at = NOW() WHERE user_id = $1`,
-      [userId, encryptSecret(key)],
-    );
-    return { ok: true as const, message: "eBird API key saved (encrypted)." };
+    const stale = staleAccount(locals, form);
+    if (stale) return stale;
+    const r = await saveApiKey(locals.user!.id, form.get("api_key"));
+    return r.ok ? { ok: true as const, message: r.message } : fail(r.status, { error: r.error });
   },
 
   save_login: async ({ locals, request }) => {
-    const userId = locals.user!.id;
     const form = await request.formData();
-    const username = (form.get("ebird_username") ?? "").toString().trim();
-    const password = (form.get("ebird_password") ?? "").toString();
-    if (!username || !password) {
-      return fail(400, {
-        error: "Enter both the eBird username and password.",
-      });
-    }
-    await ensureEbirdRow(userId);
-    await query(
-      `UPDATE user_ebird SET login_username_enc = $2, login_password_enc = $3, updated_at = NOW()
-			  WHERE user_id = $1`,
-      [userId, encryptSecret(username), encryptSecret(password)],
-    );
-    invalidateEbirdSession(userId);
-    return {
-      ok: true as const,
-      message: "eBird account credentials saved (encrypted).",
-    };
+    const stale = staleAccount(locals, form);
+    if (stale) return stale;
+    const r = await saveEbirdLogin(locals.user!.id, form.get("ebird_username"), form.get("ebird_password"));
+    return r.ok ? { ok: true as const, message: r.message } : fail(r.status, { error: r.error });
   },
 
-  reveal_api_key: async ({ locals }) => {
+  reveal_api_key: async ({ locals, request }) => {
+    const stale = staleAccount(locals, await request.formData());
+    if (stale) return stale;
     const userId = locals.user!.id;
     const key = await getEbirdApiKey(userId);
     if (!key) return fail(404, { error: "No API key saved." });
     return { ok: true as const, apiKey: key };
   },
 
-  clear_api_key: async ({ locals }) => {
+  clear_api_key: async ({ locals, request }) => {
+    const stale = staleAccount(locals, await request.formData());
+    if (stale) return stale;
     const userId = locals.user!.id;
     await query(
       "UPDATE user_ebird SET api_key_enc = NULL, updated_at = NOW() WHERE user_id = $1",
@@ -390,7 +442,9 @@ export const actions: Actions = {
     return { ok: true as const, message: "eBird API key removed." };
   },
 
-  clear_login: async ({ locals }) => {
+  clear_login: async ({ locals, request }) => {
+    const stale = staleAccount(locals, await request.formData());
+    if (stale) return stale;
     const userId = locals.user!.id;
     await query(
       `UPDATE user_ebird SET login_username_enc = NULL, login_password_enc = NULL,
@@ -402,7 +456,9 @@ export const actions: Actions = {
     return { ok: true as const, message: "eBird account credentials removed." };
   },
 
-  test_login: async ({ locals }) => {
+  test_login: async ({ locals, request }) => {
+    const stale = staleAccount(locals, await request.formData());
+    if (stale) return stale;
     const userId = locals.user!.id;
     try {
       await testEbirdLogin(userId);
@@ -419,6 +475,8 @@ export const actions: Actions = {
   save_home: async ({ locals, request }) => {
     const userId = locals.user!.id;
     const form = await request.formData();
+    const stale = staleAccount(locals, form);
+    if (stale) return stale;
     const lat = Number(form.get("home_lat"));
     const lon = Number(form.get("home_lon"));
     const label = (form.get("home_label") ?? "").toString().trim() || null;
@@ -449,6 +507,8 @@ export const actions: Actions = {
   save_radius: async ({ locals, request }) => {
     const userId = locals.user!.id;
     const form = await request.formData();
+    const stale = staleAccount(locals, form);
+    if (stale) return stale;
     const radius = validateNearMeRadiusKm(form.get("near_me_radius_km"));
     if (!radius.ok) return fail(400, { error: radius.error });
 
@@ -469,30 +529,11 @@ export const actions: Actions = {
    * Forecast data hub). The taxonomy sync moved to Admin → Taxonomy
    * (td-6093ae), where every sync is backed up and compared first.
    */
-  sync_lifelist: async ({ locals }) => {
-    const userId = locals.user!.id;
-    const creds = await query<{ login_set: boolean }>(
-      `SELECT (login_username_enc IS NOT NULL AND login_password_enc IS NOT NULL) AS login_set
-         FROM user_ebird WHERE user_id = $1`,
-      [userId],
-    );
-    if (creds.rows[0]?.login_set !== true) {
-      return fail(400, { error: "Save your eBird sign-in first." });
-    }
-    const { jobId, deduped } = await enqueueJob({
-      type: "sync_lifelist",
-      payload: {},
-      dedupKey: dedupKeys.syncLifelist(userId),
-      requestedBy: userId,
-      label: "Life list from eBird",
-    });
-    return {
-      ok: true as const,
-      message: deduped
-        ? "A life-list sync is already queued — it runs in the background."
-        : "Life-list sync queued — it runs in the background; your last synced list stays until it succeeds.",
-      queued: { jobId, deduped },
-    };
+  sync_lifelist: async ({ locals, request }) => {
+    const stale = staleAccount(locals, await request.formData());
+    if (stale) return stale;
+    const r = await queueLifeListSync(locals.user!.id);
+    return r.ok ? { ok: true as const, message: r.message, queued: r.queued! } : fail(r.status, { error: r.error });
   },
 
   /**
@@ -503,6 +544,8 @@ export const actions: Actions = {
   save_alerts: async ({ locals, request }) => {
     const userId = locals.user!.id;
     const form = await request.formData();
+    const stale = staleAccount(locals, form);
+    if (stale) return stale;
     const enabled = form.get("enabled") === "1";
     const radius = Number(form.get("radius_km"));
     const realert = Number(form.get("realert_days"));
@@ -552,6 +595,10 @@ export const actions: Actions = {
   save_push_sub: async ({ locals, request }) => {
     const userId = locals.user!.id;
     const form = await request.formData();
+    // The account that STARTED enrolling (before the permission prompt): a
+    // switch meanwhile must not hand this device to whoever is signed in now.
+    const stale = staleAccount(locals, form);
+    if (stale) return stale;
     let sub: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
     try {
       sub = JSON.parse((form.get("subscription") ?? "").toString());
@@ -593,6 +640,8 @@ export const actions: Actions = {
   remove_push_sub: async ({ locals, request }) => {
     const userId = locals.user!.id;
     const form = await request.formData();
+    const stale = staleAccount(locals, form);
+    if (stale) return stale;
     const key = (form.get("device_key") ?? "").toString();
     if (!/^[0-9a-f]{16}$/.test(key)) {
       return fail(400, { error: "Malformed device key." });
@@ -623,7 +672,9 @@ export const actions: Actions = {
    * Synchronous test push to EVERY enrolled device — misconfiguration must
    * surface at setup time. Dead endpoints (404/410) are pruned on the spot.
    */
-  test_push: async ({ locals }) => {
+  test_push: async ({ locals, request }) => {
+    const stale = staleAccount(locals, await request.formData());
+    if (stale) return stale;
     const userId = locals.user!.id;
     const subs = await query<PushSubscriptionRow>(
       `SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = $1`,
@@ -668,28 +719,18 @@ export const actions: Actions = {
 
 
   import_csv: async ({ locals, request }) => {
-    const userId = locals.user!.id;
     const form = await request.formData();
-    const file = form.get("csv");
-    if (!(file instanceof File) || file.size === 0) {
-      return fail(400, { error: "Choose a CSV file exported from eBird." });
-    }
-    try {
-      const parsed = parseLifeListCsv(await file.text());
-      const result = await importLifeList(userId, parsed, "csv_import");
-      const note = partialImportNote(result);
-      return {
-        ok: true as const,
-        message: `CSV imported: ${result.matched} species (${result.unmatched.length} unmatched names).${note ? ` ${note}` : ""}`,
-      };
-    } catch (err) {
-      return fail(400, {
-        error: `CSV import failed: ${err instanceof Error ? err.message : err}`,
-      });
-    }
+    const stale = staleAccount(locals, form);
+    if (stale) return stale;
+    const r = await importCsv(locals.user!.id, form.get("csv"));
+    return r.ok ? { ok: true as const, message: r.message } : fail(r.status, { error: r.error });
   },
 
-  flush_cache: async () => {
+  // td-4acf1a: the eBird response cache is shared by every account, so only
+  // an admin may empty it.
+  flush_cache: async ({ locals }) => {
+    if (locals.user!.role !== "admin")
+      return fail(403, { error: "Only an admin can clear the shared eBird cache." });
     const r = await query<{ n: string }>(
       "WITH d AS (DELETE FROM ebird_cache RETURNING 1) SELECT COUNT(*) AS n FROM d",
     );
@@ -699,7 +740,11 @@ export const actions: Actions = {
     };
   },
 
+  // td-4acf1a (CODEX1 code #6): the photo index is one shared cache, so only
+  // an admin may rebuild it — a gallery URL alone isn't enough.
   sync_gallery: async ({ locals }) => {
+    if (locals.user!.role !== "admin")
+      return fail(403, { error: "Only an admin can sync the shared photo gallery." });
     if (!(await ownerGalleryUrl(locals.user!.id))) {
       return fail(403, {
         error: "No photo source is configured for your account.",
@@ -771,8 +816,8 @@ export const actions: Actions = {
       return fail(409, { error: `Username "${username}" is already taken.` });
     const hash = await hashPassword(password);
     await query(
-      `INSERT INTO users (username, display_name, password_hash, role, views_user_id)
-			 VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO users (username, display_name, password_hash, role, views_user_id, account_origin)
+			 VALUES ($1, $2, $3, $4, $5, 'admin')`,
       [username, displayName, hash, role, viewsUserId],
     );
     return {
@@ -849,11 +894,207 @@ export const actions: Actions = {
       return fail(400, { error: "Pick a user and an 8+ character password." });
     }
     const hash = await hashPassword(password);
-    const r = await query("UPDATE users SET password_hash = $2 WHERE id = $1", [
-      targetId,
-      hash,
-    ]);
-    if (!r.rowCount) return fail(404, { error: "User not found." });
-    return { ok: true as const, message: "Password updated." };
+    // td-4acf1a: also cancels any open link and signs the account out everywhere.
+    if (!(await setPasswordByAdmin(targetId, hash))) return fail(404, { error: "User not found." });
+    return { ok: true as const, message: "Password updated. That account is signed out everywhere." };
+  },
+
+  // --- td-4acf1a: account links (admin) ---
+
+  invite_user: async ({ locals, request }) => {
+    if (locals.user!.role !== "admin") return fail(403, { error: "Admins only." });
+    const form = await request.formData();
+    const username = (form.get("username") ?? "").toString().trim().toLowerCase();
+    const displayName = (form.get("display_name") ?? "").toString().trim();
+    const email = cleanEmail(form.get("email"));
+    if (!USERNAME_RE.test(username))
+      return fail(400, { error: "Username: 3–32 lowercase letters, numbers or underscores.", section: "invite" });
+    if (!displayName || displayName.length > 60)
+      return fail(400, { error: "Enter their name (up to 60 characters).", section: "invite" });
+    if (!email.ok) return fail(400, { error: "That email address doesn't look right.", section: "invite" });
+    try {
+      const l = await inviteUser({ actorId: locals.user!.id, username, displayName, email: email.email });
+      return {
+        ok: true as const,
+        message: `Invited ${displayName} (@${username}).`,
+        linkDialog: {
+          kind: "invite" as const,
+          link: linkUrl("invite", l.token),
+          expiresAt: l.expiresAt,
+          username: l.username,
+          displayName: l.displayName,
+          email: l.email,
+        },
+      };
+    } catch (err) {
+      if (err instanceof AccountClash) return fail(409, { error: err.message, section: "invite" });
+      throw err;
+    }
+  },
+
+  issue_link: async ({ locals, request }) => {
+    if (locals.user!.role !== "admin") return fail(403, { error: "Admins only." });
+    const form = await request.formData();
+    const userId = Number(form.get("user_id"));
+    if (!Number.isInteger(userId) || userId <= 0) return fail(400, { error: "Pick an account." });
+    const r = await issueLink({ actorId: locals.user!.id, userId });
+    if ("refused" in r) {
+      return r.refused === "viewer"
+        ? fail(400, { error: "Family viewer accounts don't get links; set their password by hand." })
+        : fail(404, { error: "That account no longer exists." });
+    }
+    return {
+      ok: true as const,
+      message: r.purpose === "invite" ? `New invite link for ${r.displayName}.` : `Reset link for ${r.displayName}.`,
+      linkDialog: {
+        kind: r.purpose,
+        link: linkUrl("invite", r.token),
+        expiresAt: r.expiresAt,
+        username: r.username,
+        displayName: r.displayName,
+        email: r.email,
+      },
+    };
+  },
+
+  cancel_link: async ({ locals, request }) => {
+    if (locals.user!.role !== "admin") return fail(403, { error: "Admins only." });
+    const form = await request.formData();
+    const userId = Number(form.get("user_id"));
+    if (!Number.isInteger(userId) || userId <= 0) return fail(400, { error: "Pick an account." });
+    const done = await cancelLink(userId);
+    return { ok: true as const, message: done ? "Link cancelled." : "That account had no open link." };
+  },
+
+  create_group_link: async ({ locals, request }) => {
+    if (locals.user!.role !== "admin") return fail(403, { error: "Admins only." });
+    const form = await request.formData();
+    const label = (form.get("label") ?? "").toString().trim();
+    const seats = Number((form.get("seats") ?? "").toString().trim());
+    const days = Number((form.get("days") ?? "").toString().trim());
+    if (!label || label.length > 60)
+      return fail(400, { error: "Name the group (up to 60 characters).", section: "group" });
+    if (!Number.isInteger(seats) || seats < 1 || seats > 200)
+      return fail(400, { error: "How many people: a whole number from 1 to 200.", section: "group" });
+    if (!Number.isInteger(days) || days < 1 || days > 90)
+      return fail(400, { error: "Days open: a whole number from 1 to 90.", section: "group" });
+    const g = await createSignupLink({ actorId: locals.user!.id, label, maxUses: seats, days });
+    return {
+      ok: true as const,
+      message: `Group link for ${label} created.`,
+      linkDialog: { kind: "group" as const, link: linkUrl("join", g.token), expiresAt: g.expiresAt, label: g.label, seats: g.maxUses },
+    };
+  },
+
+  cancel_group_link: async ({ locals, request }) => {
+    if (locals.user!.role !== "admin") return fail(403, { error: "Admins only." });
+    const form = await request.formData();
+    const id = Number(form.get("link_id"));
+    const label = (form.get("label") ?? "").toString();
+    if (!Number.isInteger(id) || id <= 0) return fail(400, { error: "Pick a link." });
+    const done = await cancelSignupLink(id);
+    return { ok: true as const, message: done ? `${label || "Group"} link cancelled.` : "That link was already cancelled." };
+  },
+
+  // --- td-4acf1a: Settings → Account (users and admins) ---
+
+  change_password: async ({ locals, request, cookies, setHeaders }) => {
+    if (!locals.user || locals.user.role === "viewer") return fail(403, { error: "Not available for this account." });
+    const form = await request.formData();
+    if (form.get("accountId") !== String(locals.user.id))
+      return fail(409, { error: "Your account changed. Reload Settings before saving.", section: "password" });
+    const current = (form.get("current_password") ?? "").toString();
+    const next = (form.get("new_password") ?? "").toString();
+    const confirm = (form.get("confirm_password") ?? "").toString();
+    if (!current) return fail(400, { error: "Enter your current password.", section: "password" });
+    // Typos are checked before the rate limit, so they cost no tries.
+    const problem = passwordProblem(next, confirm);
+    if (problem) return fail(400, { error: problem, section: "password" });
+    const userId = locals.user.id;
+    const presenting = cookies.get(SESSION_COOKIE_NAME) ?? "";
+    const attempt = await guardedAttempt({
+      buckets: [{ limit: PASSWORD_CHANGE_PER_USER, key: String(userId) }],
+      slots: ARGON_SLOTS,
+      waitMs: ARGON_WAIT_MS,
+      work: async (): Promise<{ value: null | "same" | "unavailable" | { verified: string; hash: string }; charge: boolean }> => {
+        const row = (await query<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = $1", [userId])).rows[0];
+        try {
+          if (!row || !(await verifyPassword(row.password_hash, current))) return { value: null, charge: true };
+          if (await verifyPassword(row.password_hash, next)) return { value: "same" as const, charge: false };
+        } catch (err) { // stale-safe: a web request; only the verifier's own failure is mapped, the rest rethrown
+          // The verifier failed, not the person (CODEX1 re-review #10).
+          if (err instanceof PasswordCheckError) return { value: "unavailable" as const, charge: false };
+          throw err;
+        }
+        return { value: { verified: row.password_hash, hash: await hashPassword(next) }, charge: false };
+      },
+    });
+    if (attempt.kind === "limited") {
+      setHeaders({ "retry-after": String(attempt.retryAfterSec) });
+      return fail(429, { error: "Too many tries. Wait a few minutes and try again.", section: "password" });
+    }
+    if (attempt.kind === "busy") return fail(503, { error: "Busy, try again in a moment.", section: "password" });
+    const v = attempt.value;
+    if (v === "unavailable")
+      return fail(503, { error: "Password change isn't working right now. Try again in a minute.", section: "password" });
+    if (!v) return fail(400, { error: "Your current password isn't right.", section: "password" });
+    if (v === "same") return fail(400, { error: "Choose a password different from your current one.", section: "password" });
+    // One transaction: the account is locked, this browser's session must still
+    // exist, the password must still be the one just checked (a concurrent
+    // reset wins), every session goes and this browser gets a fresh one.
+    const outcome = await withTransaction(async (c) => {
+      await c.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      const live = await c.query("SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2", [presenting, userId]);
+      if (!live.rowCount) return "signed_out" as const;
+      const upd = await c.query("UPDATE users SET password_hash = $2 WHERE id = $1 AND password_hash = $3", [
+        userId,
+        v.hash,
+        v.verified,
+      ]);
+      if (upd.rowCount !== 1) return "moved" as const;
+      await c.query(
+        `UPDATE account_links SET revoked_at = clock_timestamp() WHERE user_id = $1 AND used_at IS NULL AND revoked_at IS NULL`,
+        [userId],
+      );
+      await c.query("DELETE FROM sessions WHERE user_id = $1", [userId]);
+      return createSession(userId, c);
+    });
+    if (outcome === "signed_out") return fail(409, { error: "You've been signed out. Sign in again.", section: "password" });
+    if (outcome === "moved")
+      return fail(409, { error: "Your password was just changed somewhere else. Reload Settings.", section: "password" });
+    cookies.set(SESSION_COOKIE_NAME, outcome, SESSION_COOKIE_OPTS);
+    return {
+      ok: true as const,
+      section: "password",
+      message: "Password changed. You're still signed in on this browser. Other browsers will need the new password.",
+    };
+  },
+
+  save_email: async ({ locals, request }) => {
+    if (!locals.user || locals.user.role === "viewer") return fail(403, { error: "Not available for this account." });
+    const form = await request.formData();
+    if (form.get("accountId") !== String(locals.user.id))
+      return fail(409, { error: "Your account changed. Reload Settings before saving.", section: "email" });
+    const email = cleanEmail(form.get("email"));
+    if (!email.ok) return fail(400, { error: "That email address doesn't look right.", section: "email" });
+    try {
+      await query("UPDATE users SET email = $2 WHERE id = $1", [locals.user.id, email.email]);
+    } catch (err) {
+      if ((err as { code?: string }).code === "23505")
+        return fail(409, { error: "That email is already used by another account.", section: "email" });
+      throw err;
+    }
+    return { ok: true as const, section: "email", message: email.email ? "Email saved." : "Email cleared." };
+  },
+
+  delete_my_account: async ({ locals, request, cookies }) => {
+    if (!locals.user) return fail(401, { error: "Sign in first." });
+    const form = await request.formData();
+    if (form.get("accountId") !== String(locals.user.id))
+      return fail(409, { error: "Your account changed. Reload Settings. Nothing was deleted." });
+    const r = await deleteOwnAccount(locals.user.id, (form.get("confirm_username") ?? "").toString());
+    if (!r.ok) return deleteRefusal(r);
+    cookies.delete(SESSION_COOKIE_NAME, { path: "/" });
+    throw redirect(303, "/login");
   },
 };

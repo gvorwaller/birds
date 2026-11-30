@@ -13,7 +13,7 @@
 <div class="login">
 	<div class="card">
 		<h1>🪶 birds</h1>
-		<p class="subtitle">Sign in to continue.</p>
+		<p class="subtitle">A birding planner built around your eBird life list.</p>
 
 		<form
 			method="POST"
@@ -54,17 +54,18 @@
 				{submitting ? 'Signing in…' : 'Sign in'}
 			</button>
 		</form>
+		<p class="help">Need an account or forgot your password? Ask Gaylon for a link.</p>
+		<a class="privacy" href="/privacy">Privacy</a>
 	</div>
 </div>
 
 <style>
+	/* Starts at the top and scrolls (td-4acf1a, GROK2 #11): centred in 100vh,
+	   the keyboard covered the focused field on a 320×568 phone. */
 	.login {
 		max-width: 400px;
 		margin: 0 auto;
-		min-height: 100vh;
-		display: grid;
-		place-items: center;
-		padding: 1.5rem 1rem;
+		padding: 2rem 1rem 1.5rem;
 	}
 	.card {
 		width: 100%;
@@ -128,6 +129,18 @@
 	button:disabled {
 		opacity: 0.5;
 		cursor: default;
+	}
+	.help {
+		color: var(--muted);
+		font-size: 0.85rem;
+		margin: 1.25rem 0 0;
+	}
+	.privacy {
+		display: flex;
+		align-items: center;
+		min-height: 48px;
+		color: var(--accent);
+		font-size: 0.9rem;
 	}
 	button:hover:not(:disabled) {
 		background: var(--accent);

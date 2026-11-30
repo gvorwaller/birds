@@ -6,6 +6,7 @@ import { isHomeSearchRequest } from '$lib/home-search-request';
 import { isTripVisitedRequest } from '$lib/trip-visited';
 import { isSpeciesViewsRequest } from '$lib/species-views';
 import { scopeOwnerId } from '$server/access';
+import { redactPath } from '$lib/redact-path';
 import { building, dev } from '$app/environment';
 import { startMemorySampler } from '$server/process-health';
 import { flushEbirdTrafficOnShutdown, startEbirdTrafficFlusher } from '$server/ebird-traffic';
@@ -49,7 +50,10 @@ export const SESSION_COOKIE_OPTS = {
 	maxAge: 60 * 60 * 24 * 30
 };
 
-const PUBLIC_PATHS = ['/login', '/api/health', '/api/internal/trip-places'];
+// td-4acf1a: /privacy is readable signed out; /join and /invite take their
+// link from the URL fragment (never sent to the server) and authenticate
+// with it in POST bodies, so they're public too — exact paths only.
+const PUBLIC_PATHS = ['/login', '/api/health', '/api/internal/trip-places', '/privacy', '/join', '/invite'];
 // Token-authenticated public pages: the URL token IS the credential (trip
 // share links, td-8b959f follow-up). Prefix-matched; bare '/share' stays
 // private (nothing lives there).
@@ -121,7 +125,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 			path.startsWith('/species/') &&
 			firstAction === '/load_enrichment';
 		// Keep private settings/actions blocked; appearance changes only this user.
-		if (method !== 'GET' && method !== 'HEAD' && path !== '/login' && !isLoadEnrichment && !isAppearance && !isSpeciesViewsRequest(path, method, firstAction) && !isSpecialInterestRequest(path, method) && !isHomeSearchRequest(path, method, firstAction) && !isTripVisitedRequest(path, method, firstAction) && !isActivityRequest(path, method) && !isClientStallsRequest(path, method)) {
+		// td-4acf1a: /join and /invite answer a signed-in viewer with their own
+		// "you're signed in as…" screen and in-place sign-out (the actions gate
+		// on the session themselves), so the viewer block must not pre-empt them.
+		const isAccountLinkPage = path === '/join' || path === '/invite';
+		if (method !== 'GET' && method !== 'HEAD' && path !== '/login' && !isAccountLinkPage && !isLoadEnrichment && !isAppearance && !isSpeciesViewsRequest(path, method, firstAction) && !isSpecialInterestRequest(path, method) && !isHomeSearchRequest(path, method, firstAction) && !isTripVisitedRequest(path, method, firstAction) && !isActivityRequest(path, method) && !isClientStallsRequest(path, method)) {
 			return new Response('Read-only viewer — this action is not allowed.', { status: 403 });
 		}
 		// The separate appearance page never loads the credential-bearing page.
@@ -164,7 +172,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 	// completion and covers the whole response — two numbers, kept apart.
 	const shellMs = Date.now() - bag.startedAt;
 	response.headers.set('server-timing', serverTimingHeader(bag, shellMs));
-	return withBodyCompletionLog(response, event.url.pathname, bag, shellMs, {
+	// td-4acf1a: the stdout perf line never carries a trip share token. The
+	// resolved route decides first, so no spelling of the path can matter
+	// (CODEX1 code #8); redactPath covers everything else.
+	return withBodyCompletionLog(response, loggedPath(event), bag, shellMs, {
 		routeId: event.route?.id ?? null,
 		method: event.request.method
 	}, ended);
@@ -276,4 +287,11 @@ function withBodyCompletionLog(
 		statusText: response.statusText,
 		headers: response.headers
 	});
+}
+
+/** The path as the perf log records it: never a credential (td-4acf1a). */
+export function loggedPath(event: { url: URL; route?: { id: string | null } | null }): string {
+	const id = event.route?.id ?? null;
+	if (id?.startsWith('/share/trip/[token]')) return `/share/trip/redacted${id.slice('/share/trip/[token]'.length)}`;
+	return redactPath(event.url.pathname);
 }

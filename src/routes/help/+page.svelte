@@ -1,11 +1,21 @@
 <script lang="ts">
 	// Reference help — a single-open accordion. "Plan a trip" is the showcase
 	// feature (it does a lot that isn't obvious), so it opens by default.
+	// td-4acf1a: a hash opens its section (/help#getting-started is linked
+	// from the invitation and Get started).
+	import { onMount } from 'svelte';
 	let open = $state('plan');
 
 	function toggle(id: string) {
 		open = open === id ? '' : id;
 	}
+	onMount(() => {
+		const id = location.hash.slice(1);
+		if (id && document.getElementById(`help-${id}`)) {
+			open = id;
+			requestAnimationFrame(() => document.getElementById(`help-${id}`)?.scrollIntoView());
+		}
+	});
 </script>
 
 <svelte:head>
@@ -21,6 +31,58 @@
 	</header>
 
 	<div class="sections">
+		<!-- td-4acf1a: Getting started, for new accounts. -->
+		<button
+			id="help-getting-started"
+			class="toggle"
+			class:open={open === 'getting-started'}
+			aria-expanded={open === 'getting-started'}
+			onclick={() => toggle('getting-started')}
+		>
+			<span class="ico">🌱</span>
+			<span class="title">Getting started</span>
+			<span class="chev">{open === 'getting-started' ? '▾' : '▸'}</span>
+		</button>
+		{#if open === 'getting-started'}
+			<div class="body">
+				<p class="lead">
+					Three steps, about five minutes. The <a href="/welcome">Get started</a> page walks through the same
+					steps and shows which are done.
+				</p>
+				<ol>
+					<li>
+						<strong>eBird API key.</strong> It lets Birds show recent eBird sightings and rarities near you, and
+						it's free. Open
+						<a href="https://ebird.org/api/keygen" target="_blank" rel="noopener">ebird.org/api/keygen</a> and
+						sign in with your eBird account. eBird asks for a project title and description: type anything
+						short, such as “Personal birding planner”. It's approved at once. Copy the key and paste it into
+						Get started (or Settings → eBird API key).
+					</li>
+					<li>
+						<strong>Your life list.</strong> Either save your eBird sign-in, and Birds syncs your life list and
+						keeps it current (stored encrypted; this kind of sync can stop working when eBird changes its
+						site), or upload a CSV: on eBird, My eBird → Life List → <strong>Download (CSV)</strong>. eBird's
+						“Download my data” sends a .zip by email instead; unzip it and upload MyEBirdData.csv from inside.
+						Until your life list is in, every bird shows as one you need.
+					</li>
+					<li>
+						<strong>Home area.</strong> Settings → Home location: search a place or tap the map. Home then shows
+						what's being reported around it.
+					</li>
+				</ol>
+				<p>
+					Then try <strong>Home</strong> (birds you still need, reported near you), the
+					<strong>Field guide</strong> (every species in the world, with similar species side by side),
+					<strong>Hotspots &amp; data</strong> (recent sightings for any hotspot), <strong>Forecast</strong>
+					(where and when a species turns up) and <strong>Trips</strong>.
+				</p>
+				<p>
+					Forgot your password? Ask Gaylon for a reset link. To change it, or to delete your account, go to
+					Settings → Account. <a href="/privacy">Privacy</a> says what Birds stores and who sees it.
+				</p>
+			</div>
+		{/if}
+
 		<!-- Plan a trip (the showcase) -->
 		<button
 			class="toggle"
@@ -612,7 +674,8 @@
 					</li>
 					<li>
 						“Needs” are species not yet on your life list. The app learns your
-						life list from your eBird account (add your API key in Settings).
+						life list from your eBird sign-in (Settings → eBird account) or from a
+						CSV you upload from eBird — not from the API key.
 					</li>
 					<li>
 						<strong>All, Need and Seen</strong> at the top of the needs list switch
@@ -809,9 +872,10 @@
 						meaningful colors. Chart labels and intensity ramps adapt to dark mode.
 					</li>
 					<li>
-						<strong>eBird API key</strong> — connects the app to your eBird
-						account so it knows your life list and can pull recent sightings. Get
-						a free key from eBird and paste it here.
+						<strong>eBird API key</strong> — lets the app pull recent sightings and
+						rarities from eBird. Get a free key from eBird and paste it here (Help →
+						Getting started has the steps). Your life list comes from your eBird
+						sign-in or a CSV upload, not from the key.
 					</li>
 					<li>
 						<strong>Birds of the World</strong> — if you subscribe to Cornell's
@@ -844,8 +908,10 @@
 					<li>
 						<strong>User admin</strong> — administrators can open the User admin
 						tab in Settings to see each account's saved life-list species,
-						trips, and last recorded login, provision accounts, and reset passwords.
-						Account creation remains administrator controlled.
+						trips, and last recorded sign-in; make group links (a bird club's members
+						make their own accounts) and invite links; send reset links; and set
+						passwords by hand. Nobody can make an account without a link from an
+						administrator.
 					</li>
 					<li>
 						<strong>Viewer life-list owner (admin)</strong> — in Settings → User admin,
