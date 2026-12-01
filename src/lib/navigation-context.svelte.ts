@@ -498,6 +498,12 @@ export function navigateWithContext(input: {
   originId?: string | null;
   ui?: NavigationUiState | null;
   existingNodeId?: string | null;
+  /**
+   * Leave focus where the destination page puts it, instead of SvelteKit's
+   * reset to the URL fragment (td-f28538: Taxonomy focuses the species or
+   * order it lands on).
+   */
+  keepFocus?: boolean;
 }): void {
   const anchor = input.event.currentTarget as HTMLAnchorElement;
   if (!eligibleClick(input.event, anchor) || input.accountId == null) return;
@@ -576,7 +582,7 @@ export function navigateWithContext(input: {
     detached,
   };
   requested = { generation, accountId: input.accountId, node, href, detached };
-  void goto(destination, { state: mergeState(ref) })
+  void goto(destination, { state: mergeState(ref), keepFocus: input.keepFocus === true })
     .then(() => {
       const winner = currentHref();
       const winnerRef = stateRef();
@@ -732,6 +738,7 @@ export function navigationAction(
     originId?: string | null;
     ui?: NavigationUiState | null;
     existingNodeId?: string | null;
+    keepFocus?: boolean;
   },
 ) {
   return (event: MouseEvent) => {

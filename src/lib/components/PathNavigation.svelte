@@ -30,6 +30,7 @@
     contentReady = true,
     ui,
     hideWhenNoPath = false,
+    backLink = $bindable(null),
   }: {
     accountId: number | null | undefined;
     label: string;
@@ -45,6 +46,15 @@
     contentReady?: boolean;
     ui?: NavigationUiState | null;
     hideWhenNoPath?: boolean;
+    /**
+     * The immediate "← Back to …" link, for a page that repeats it where the
+     * reader lands (td-f28538). null when there is no path to go back along.
+     */
+    backLink?: {
+      href: string;
+      label: string;
+      onclick: (event: MouseEvent) => void;
+    } | null;
   } = $props();
 
   let current = $state<NavigationNode | null>(null);
@@ -174,6 +184,17 @@
   function ancestorHref(node: NavigationNode): string {
     return navigationNodeHref(accountId, node.id);
   }
+
+  $effect(() => {
+    const parent = ancestors[ancestors.length - 1];
+    backLink = parent
+      ? {
+          href: ancestorHref(parent),
+          label: parent.label,
+          onclick: ancestorAction(parent),
+        }
+      : null;
+  });
 </script>
 
 <nav class="path-nav" aria-label="Page path">

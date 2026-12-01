@@ -230,3 +230,51 @@ it("returns every real species sharing an ambiguous banding code", async () => {
       .sort(),
   ).toEqual(["whimbr3", "whimbr5"]);
 });
+
+it("lists orders, families and species alphabetically by default, with taxonomic order as the choice (td-f28538)", async () => {
+  const event = (path: string) =>
+    ({
+      locals: { user: { id: viewer }, scopeId: owner },
+      url: new URL(path, "https://birds.test"),
+      depends: () => {},
+    }) as Parameters<typeof load>[0];
+  const byName = new Intl.Collator("en", { sensitivity: "base" });
+  const alpha = await load(event("/taxonomy?family=anatid1"));
+  expect(alpha.sort).toBe("name");
+  // Named orders A–Z; families without an order ("Classification unavailable") always last.
+  const orders = alpha.groups.map((g) => g.name);
+  const unclassified = orders.indexOf("Classification unavailable");
+  if (unclassified >= 0) expect(unclassified).toBe(orders.length - 1);
+  const named = orders.filter((n) => n !== "Classification unavailable");
+  expect(named).toEqual([...named].sort((a, b) => byName.compare(a, b)));
+  for (const g of alpha.groups) {
+    const names = g.families.map((f) => f.name ?? f.scientificName ?? f.code);
+    expect(names).toEqual([...names].sort((a, b) => byName.compare(a, b)));
+  }
+  // Species follow the database's own name order, not taxon order.
+  const dbNameOrder = (
+    await query<{ name: string }>(
+      "SELECT n AS name FROM unnest($1::text[]) n ORDER BY n",
+      [alpha.rows.map((r) => r.name)],
+    )
+  ).rows.map((r) => r.name);
+  expect(alpha.rows.map((r) => r.name)).toEqual(dbNameOrder);
+
+  const taxonomic = await load(event("/taxonomy?family=anatid1&sort=taxonomic"));
+  expect(taxonomic.sort).toBe("taxonomic");
+  const firstOrder = (
+    await query<{ order_name: string }>(
+      "SELECT order_name FROM taxonomy_cache WHERE category='species' AND order_name IS NOT NULL ORDER BY taxon_order NULLS LAST LIMIT 1",
+    )
+  ).rows[0].order_name;
+  expect(taxonomic.groups[0].name).toBe(firstOrder);
+  const dbTaxonOrder = (
+    await query<{ code: string }>(
+      "SELECT species_code AS code FROM taxonomy_cache WHERE category='species' AND family_code='anatid1' ORDER BY taxon_order NULLS LAST,com_name,species_code",
+    )
+  ).rows.map((r) => r.code);
+  expect(taxonomic.rows.map((r) => r.code)).toEqual(dbTaxonOrder);
+  expect(new Set(alpha.rows.map((r) => r.code))).toEqual(new Set(dbTaxonOrder));
+
+  expect((await load(event("/taxonomy?sort=bogus"))).sort).toBe("name");
+});
