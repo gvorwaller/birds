@@ -394,6 +394,10 @@
 						four Florida ones, not the world's twenty-odd.
 					</li>
 					<li>
+						Once a species is chosen, its name opens its page in the
+						<strong>Field guide</strong>; Back returns you to this forecast.
+					</li>
+					<li>
 						You get a month-by-month chart with the best month called out —
 						and a <strong>Week</strong> toggle on the chart that shows the
 						full week-by-week resolution (48 bars; hatched † bars mean few

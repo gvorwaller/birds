@@ -311,7 +311,14 @@
         <label for="q">Species</label>
         {#if data.taxon}
           <div class="chosen">
-            <strong>{data.taxon.com_name}</strong>
+            <strong
+              ><a
+                id="forecast-species-guide"
+                class="guide path-focus-target"
+                href={withReturnTo(`/species/${encodeURIComponent(data.taxon.species_code)}`,selfHref,undefined,`Where to find ${data.taxon.com_name}`)}
+                onclick={navigationAction(data.accountId,{label:data.taxon.com_name,originId:"forecast-species-guide"})}
+                >{data.taxon.com_name}</a
+              ></strong>
             <span class="sci">{data.taxon.sci_name}</span>
             <a class="change" href={changeSpeciesHref()}>change</a>
           </div>
@@ -1028,6 +1035,11 @@
   }
   .change {
     font-size: 0.88rem;
+  }
+  /* td-08adf0: the chosen species name opens its field guide page. */
+  .guide {
+    display: inline-block;
+    padding: 12px 0;
   }
   .matches {
     list-style: none;
