@@ -11,13 +11,14 @@
  * Jan 22-end of Jan, etc. Monthly stats are checklist-weighted means of the
  * month's 4 weeks — Σ(freqᵢ·nᵢ)/Σnᵢ — NEVER an unweighted mean (CODEX1 #2).
  */
-import { query } from '$lib/db';
+import { query, withReadSnapshot } from '$lib/db';
 import { frequencyMeta, lastCompleteYear, WEEKS, type FrequencyMeta } from '$server/barchart';
 import { hotspotsNear, type EbirdHotspot } from '$server/ebird';
 import { getRegion, regionCoordsFor, regionLabel } from '$server/regions';
 import { seenSet } from '$server/needs';
 import { haversineKm, isInsideRegion, regionDistanceKm, type RegionBox } from '$lib/geo';
 import { isCountry, isSubnational1, parentOf } from '$lib/region-code';
+import { inForecastList, type ForecastList } from '$lib/forecast-list';
 
 /**
  * Months whose 4-week checklist total is below this are excluded from
@@ -481,6 +482,28 @@ export function validateLocSelection(
 	return { ok: true, selected };
 }
 
+/**
+ * The species filter for a stored-frequency read under a list choice
+ * (td-a8ebec): a fixed fragment per choice, never interpolated input. Need
+ * and Seen compare `smf.species_code` against the life list, appended as the
+ * next parameter; All has no filter and adds no parameter.
+ */
+function listSpeciesFilter(
+	list: ForecastList,
+	params: unknown[],
+	seen: ReadonlySet<string>
+): { sql: string; params: unknown[] } {
+	if (list === 'all') return { sql: '', params };
+	const ref = '$' + (params.length + 1) + '::text[]';
+	return {
+		sql:
+			list === 'need'
+				? ' AND NOT (smf.species_code = ANY(' + ref + '))'
+				: ' AND smf.species_code = ANY(' + ref + ')',
+		params: [...params, [...seen]]
+	};
+}
+
 export interface ForecastHotspotStat {
 	locId: string;
 	locName: string;
@@ -509,6 +532,8 @@ export interface ForecastSpecies {
 	 * top site is also the true frequency leader (not a vague name we hid).
 	 */
 	localClaim: boolean;
+	/** On the life list this page displays (td-a8ebec: marked in All). */
+	seen: boolean;
 }
 
 export interface AnalyzedHotspot {
@@ -534,6 +559,10 @@ export interface UnloadedHotspot {
 
 export interface ForecastNeedsView {
 	month: number;
+	/** The list choice `species`, `year` and the counts below were read for. */
+	list: ForecastList;
+	/** Species likely here in `month` under each choice, for the choice's pills. */
+	listCounts: Record<ForecastList, number>;
 	/** Ranked: adequately-sampled first (by areaFreq), then low-sample. */
 	species: ForecastSpecies[];
 	/** ALL loaded hotspots in range — the set the numbers are computed from. */
@@ -551,7 +580,7 @@ export interface ForecastNeedsView {
 	outdatedCount: number;
 	/** Actual year span of the stored data used (never a hardcoded label). */
 	dataYears: { begin: number; end: number } | null;
-	/** Needed-species richness for every month at the same analyzed set. */
+	/** Richness of the chosen list for every month at the same analyzed set. */
 	year: MonthRichness[];
 	/** Majority state of the analyzed hotspots, when they agree. */
 	regionCode: string | null;
@@ -569,14 +598,15 @@ interface SpeciesLocAgg {
 
 /**
  * Pure ranking core: combine per-species-per-hotspot numerators with
- * per-hotspot month denominators into area-weighted ranked needs.
- * Exported for tests.
+ * per-hotspot month denominators into area-weighted ranked species of the
+ * chosen list (needs by default). Exported for tests.
  */
 export function buildForecastSpecies(
 	aggRows: readonly SpeciesLocAgg[],
 	denomByLoc: ReadonlyMap<string, number>,
 	locNames: ReadonlyMap<string, string>,
-	seen: ReadonlySet<string>
+	seen: ReadonlySet<string>,
+	list: ForecastList = 'need'
 ): ForecastSpecies[] {
 	const areaN = [...denomByLoc.values()].reduce((a, b) => a + b, 0);
 	const byCode = new Map<
@@ -589,7 +619,7 @@ export function buildForecastSpecies(
 		}
 	>();
 	for (const row of aggRows) {
-		if (seen.has(row.code)) continue;
+		if (!inForecastList(list, seen.has(row.code))) continue;
 		const denom = denomByLoc.get(row.locId) ?? 0;
 		let entry = byCode.get(row.code);
 		if (!entry) {
@@ -633,7 +663,8 @@ export function buildForecastSpecies(
 			topHotspots: forDisplay.slice(0, 3),
 			concentration,
 			localClaim:
-				concentration === 'local' && !!trueTop && !!shownTop && trueTop.locId === shownTop.locId
+				concentration === 'local' && !!trueTop && !!shownTop && trueTop.locId === shownTop.locId,
+			seen: seen.has(code)
 		});
 	}
 	// Adequately-sampled block first, each block by frequency descending.
@@ -646,10 +677,11 @@ export function buildForecastSpecies(
 }
 
 /**
- * Mode A entry point: needed species likely near (lat,lng) in `month`, from
- * stored barchart data for a deterministic mix of nearby hotspots. Reads ONLY
- * stored frequency data — the official hotspot list may lazily refresh via
- * its own cachedFetch, but ebird.org/barchartData is never touched here.
+ * Mode A entry point: species of the chosen list (needs by default) likely
+ * near (lat,lng) in `month`, from stored barchart data for a deterministic
+ * mix of nearby hotspots. Reads ONLY stored frequency data — the official
+ * hotspot list may lazily refresh via its own cachedFetch, but
+ * ebird.org/barchartData is never touched here.
  */
 export async function forecastNeedsNear(
 	userId: number,
@@ -658,7 +690,8 @@ export async function forecastNeedsNear(
 	lng: number,
 	distKm: number,
 	month: number,
-	seen?: ReadonlySet<string> | Promise<ReadonlySet<string>>
+	seen?: ReadonlySet<string> | Promise<ReadonlySet<string>>,
+	list: ForecastList = 'need'
 ): Promise<ForecastNeedsView> {
 	// The life list is independent of the hotspot lookup: read both at once.
 	const seenP = Promise.resolve(seen ?? seenSet(userId));
@@ -680,9 +713,16 @@ export async function forecastNeedsNear(
 
 	let species: ForecastSpecies[] = [];
 	let year: MonthRichness[] = richnessFromSpecies(new Map());
+	const listCounts: Record<ForecastList, number> = { all: 0, need: 0, seen: 0 };
 	if (withData.length > 0) {
 		const seenResolved = await seenP;
-		const [aggRes, denomRes] = await Promise.all([
+		const aggFilter = listSpeciesFilter(list, [withData], seenResolved);
+		// One snapshot (CODEX1 td-a8ebec): a hotspot refresh committing between
+		// separate reads could otherwise make the pills count a species the
+		// rows leave out.
+		const [aggRes, denomRes, monthCodes] = await withReadSnapshot(async (client) => [
+			// Awaited one after another: one client runs one statement at a time
+			// (concurrent client.query calls are deprecated in pg).
 			// Reads the 0049 monthly rollup instead of re-aggregating 23.6 M
 			// weekly rows per request (td-3bf3a2). Same arithmetic, maintained
 			// transactionally by storeFrequencies; measured 935 ms -> 26 ms on
@@ -690,7 +730,7 @@ export async function forecastNeedsNear(
 			// out here rather than in buildForecastSpecies, which would drop
 			// them anyway: near home that is most rows (Jacksonville, 324
 			// loaded hotspots: 160,089 rows -> 13,909).
-			query<{
+			await client.query<{
 				species_code: string;
 				com_name: string;
 				sci_name: string;
@@ -698,21 +738,47 @@ export async function forecastNeedsNear(
 				month: number;
 				num: number;
 			}>(
+				// td-a8ebec: All and Seen read the rows Need leaves out; Need's
+				// read is unchanged.
 				`SELECT smf.species_code, tc.com_name, tc.sci_name, smf.loc_code,
 				        smf.month::int AS month, smf.num
 				   FROM species_month_freq smf
 				   JOIN taxonomy_cache tc ON tc.species_code = smf.species_code
-				  WHERE smf.loc_code = ANY($1) AND NOT (smf.species_code = ANY($2::text[]))`,
-				[withData, [...seenResolved]]
+				  WHERE smf.loc_code = ANY($1)` + aggFilter.sql,
+				aggFilter.params
 			),
-			query<{ loc_code: string; month: number; n: number }>(
+			await client.query<{ loc_code: string; month: number; n: number }>(
 				`SELECT loc_code, month::int AS month, n
 				   FROM loc_month_samples
 				  WHERE loc_code = ANY($1)`,
 				[withData]
+			),
+			// The pills' counts: every species reported in `month` at the
+			// analyzed set, whichever list is shown (td-a8ebec). Same rule as
+			// buildForecastSpecies: a positive numerator in the month.
+			await client.query<{ species_code: string }>(
+				`SELECT DISTINCT smf.species_code
+				   FROM species_month_freq smf
+				   JOIN taxonomy_cache tc ON tc.species_code = smf.species_code
+				  WHERE smf.loc_code = ANY($1) AND smf.month = $2 AND smf.num > 0`,
+				[withData, month]
 			)
 		]);
 		const locNames = new Map(loaded.map((h) => [h.locId, h.locName]));
+		// Bucket once: All near home is ~160k rows, so no per-month re-scan.
+		const rowsByMonth = new Map<number, SpeciesLocAgg[]>();
+		for (const r of aggRes.rows) {
+			const m = Number(r.month);
+			let bucket = rowsByMonth.get(m);
+			if (!bucket) rowsByMonth.set(m, (bucket = []));
+			bucket.push({
+				code: r.species_code,
+				comName: r.com_name,
+				sciName: r.sci_name,
+				locId: r.loc_code,
+				num: Number(r.num)
+			});
+		}
 		const byMonth = new Map<number, ForecastSpecies[]>();
 		for (let m = 1; m <= 12; m++) {
 			const denomByLoc = new Map(
@@ -720,24 +786,21 @@ export async function forecastNeedsNear(
 			);
 			byMonth.set(
 				m,
-				buildForecastSpecies(
-					aggRes.rows
-						.filter((r) => Number(r.month) === m)
-						.map((r) => ({
-							code: r.species_code,
-							comName: r.com_name,
-							sciName: r.sci_name,
-							locId: r.loc_code,
-							num: Number(r.num)
-						})),
-					denomByLoc,
-					locNames,
-					seenResolved
-				)
+				buildForecastSpecies(rowsByMonth.get(m) ?? [], denomByLoc, locNames, seenResolved, list)
 			);
 		}
 		species = byMonth.get(month) ?? [];
 		year = richnessFromSpecies(byMonth);
+		// No checklists in the month means no species, as buildForecastSpecies decides.
+		const monthN = denomRes.rows
+			.filter((r) => Number(r.month) === month)
+			.reduce((a, r) => a + Number(r.n), 0);
+		if (monthN > 0) {
+			for (const r of monthCodes.rows) {
+				listCounts.all += 1;
+				listCounts[seenResolved.has(r.species_code) ? 'seen' : 'need'] += 1;
+			}
+		}
 	}
 
 	const newestCompleteYear = lastCompleteYear();
@@ -788,6 +851,8 @@ export async function forecastNeedsNear(
 
 	return {
 		month,
+		list,
+		listCounts,
 		species,
 		analyzed,
 		suggested,
@@ -1020,14 +1085,16 @@ export interface CountyNeedsRank {
 }
 
 /**
- * Rank a state's stored counties by how many of the user's needs are
- * likely/possible there in `month`. Counties without stored data are omitted.
+ * Rank a state's stored counties by how many species of the chosen list (the
+ * user's needs by default) are likely/possible there in `month`. Counties
+ * without stored data are omitted.
  */
 export async function rankCountiesForNeeds(
 	userId: number,
 	regionCode: string,
 	month: number,
-	seen?: ReadonlySet<string>
+	seen?: ReadonlySet<string>,
+	list: ForecastList = 'need'
 ): Promise<CountyNeedsRank[]> {
 	if (!isSubnational1(regionCode) && !isCountry(regionCode)) return [];
 	const [countiesRaw, seenResolved] = await Promise.all([
@@ -1044,6 +1111,7 @@ export async function rankCountiesForNeeds(
 	if (counties.length === 0) return [];
 	const codes = counties.map((c) => c.loc_code);
 	const names = new Map(counties.map((c) => [c.loc_code, c.loc_name]));
+	const countyFilter = listSpeciesFilter(list, [codes, month], seenResolved);
 	const r = await query<{
 		loc_code: string;
 		species_code: string;
@@ -1059,16 +1127,15 @@ export async function rankCountiesForNeeds(
 		   FROM species_month_freq smf
 		   JOIN loc_month_samples lms
 		     ON lms.loc_code = smf.loc_code AND lms.month = smf.month
-		  WHERE smf.loc_code = ANY($1) AND smf.month = $2
-		    AND NOT (smf.species_code = ANY($3::text[]))`,
-		[codes, month, [...seenResolved]]
+		  WHERE smf.loc_code = ANY($1) AND smf.month = $2` + countyFilter.sql,
+		countyFilter.params
 	);
 	const byLoc = new Map<
 		string,
 		{ likely: number; possible: number; longshot: number; n: number }
 	>();
 	for (const row of r.rows) {
-		if (seenResolved.has(row.species_code)) continue;
+		if (!inForecastList(list, seenResolved.has(row.species_code))) continue;
 		const freq = Number(row.freq ?? 0);
 		const n = Number(row.n);
 		if (freq <= 0 || n < MIN_MONTH_N) continue;

@@ -14,6 +14,7 @@
  */
 
 import { normalizeLatestParam } from './time-windows';
+import { parseForecastList } from './forecast-list';
 
 export const IDENTITY_KEYS = ['place', 'lat', 'loc', 'species', 'q', 'country', 'region', 'county', 'chooseLocation'] as const;
 
@@ -53,6 +54,12 @@ export function restoreDecision(
 		normalizeLatestParam(ssp);
 	} else if (mode === 'area') {
 		ssp.delete('latest');
+		// td-a8ebec: the All / Need / Seen choice comes from the arriving URL,
+		// never the saved search: a shared Seen link stays Seen, and a bare
+		// arrival is Need (the default, written as no parameter).
+		const list = parseForecastList(current.get('list'));
+		if (list === 'need') ssp.delete('list');
+		else ssp.set('list', list);
 	}
 	return { restore: true, target: ssp.toString() };
 }

@@ -23,6 +23,7 @@ import {
   selectEffectiveRadiusKm,
 } from "$lib/near-me-radius";
 import { parsePin } from "$lib/pin-params";
+import { parseForecastList } from "$lib/forecast-list";
 import { safeReturnTo } from "$lib/return-link";
 import { externalNear, type ExternalNearCard } from "$server/external-sources/near";
 import { externalSourcesForRegion, type ExternalRegionState } from "$server/external-sources/reports";
@@ -42,6 +43,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   const chooseLocation = url.searchParams.get("chooseLocation") === "1";
   const returnLink = safeReturnTo(url.searchParams.get("returnTo"), url.searchParams.get("returnLabel"));
   const place = (url.searchParams.get("place") ?? "").trim();
+  // All / Need / Seen (td-a8ebec): Need when absent or unrecognized.
+  const list = parseForecastList(url.searchParams.get("list"));
   // Defaults to the CURRENT month — a real, visible value, not a hidden one.
   const month = parseMonth(
     url.searchParams.get("month"),
@@ -152,6 +155,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
               distKm,
               month,
               seen,
+              list,
             );
             let counties: (CountyNeedsRank & {
               seat: string | null;
@@ -161,7 +165,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
               // Seat + county-outlining Maps query per county (td-01ddb6).
               const stateName = v.regionName ?? v.regionCode;
               counties = (
-                await rankCountiesForNeeds(userId, v.regionCode, month, await seen)
+                await rankCountiesForNeeds(userId, v.regionCode, month, await seen, list)
               ).map((c) => ({
                 ...c,
                 seat: countySeat(c.code),
@@ -194,6 +198,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     originKind,
     placeQuery: place,
     month,
+    list,
     dist: distKm,
     savedRadiusKm: normalizeNearMeRadiusKm(u?.near_me_radius_km),
     radiusOptionsKm: radiusSelectOptionsKm(distKm),

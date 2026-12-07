@@ -17,6 +17,15 @@
   import { SPECIES_DEFAULT_BACK_DAYS } from "$lib/time-windows";
   import PathNavigation from "$components/PathNavigation.svelte";
   import ExternalNearCard from "$components/external/ExternalNearCard.svelte";
+  import Badge from "$components/Badge.svelte";
+  import {
+    FORECAST_LISTS,
+    FORECAST_LIST_FOR,
+    FORECAST_LIST_LABEL,
+    FORECAST_LIST_MEANING,
+    FORECAST_LIST_NOUN,
+    forecastListHref,
+  } from "$lib/forecast-list";
   import type { ActionData, PageData } from "./$types";
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -51,6 +60,11 @@
     analysisView?.key === analysisKey ? analysisView.res : null,
   );
   const view = $derived(analysis?.ok ? analysis.data.view : null);
+  // All / Need / Seen (td-a8ebec). The pills follow the address at once; the
+  // results keep the list they were read for until the new one arrives, so
+  // their wording comes from the view, never from the address.
+  const shownList = $derived(view?.list ?? data.list);
+  const listUpdating = $derived(view != null && view.list !== data.list);
   const countyNeeds = $derived(analysis?.ok ? analysis.data.countyNeeds : []);
   const analysisError = $derived(analysis && !analysis.ok ? analysis.error : null);
   // Other sources near the point (td-46fff6): the card renders with the
@@ -98,6 +112,7 @@
     p.set("loc", picked.label);
     p.set("month", String(data.month));
     p.set("dist", String(data.dist));
+    if (data.list !== "need") p.set("list", data.list);
     if (data.returnLink.href !== "/") p.set("returnTo", data.returnLink.href);
     if (returnLabel) p.set("returnLabel", returnLabel);
     showPicker = false;
@@ -419,8 +434,9 @@
     month={data.month}
   />
   <p class="intro">
-    Which species you still need are likely near a place in a given month,
-    from prior years' eBird checklist frequencies.
+    Which species are likely near a place in a given month (all of them, the
+    ones you still need, or ones you've seen), from prior years' eBird
+    checklist frequencies.
     <a href="/forecast/data">Hotspots &amp; data</a> shows what's loaded.
   </p>
 
@@ -429,6 +445,7 @@
       {#if data.returnLink.href !== "/"}<input type="hidden" name="returnTo" value={data.returnLink.href} />{/if}
       {#if returnLabel}<input type="hidden" name="returnLabel" value={returnLabel} />{/if}
       {#if data.chooseLocation}<input type="hidden" name="chooseLocation" value="1" />{/if}
+      {#if data.list !== "need"}<input type="hidden" name="list" value={data.list} />{/if}
       {#if data.originKind === "pin" && data.location}
         <input type="hidden" name="lat" value={data.location.lat.toFixed(5)} />
         <input type="hidden" name="lng" value={data.location.lng.toFixed(5)} />
@@ -539,6 +556,33 @@
       <h2>
         {MONTH_NAMES[v.month - 1]} near {data.location.label}
       </h2>
+      <!-- td-a8ebec: plain links like Home's list pills (a real URL each, so
+           they can be shared or opened in a new tab; the results themselves
+           are streamed and need JavaScript). The loader reads `list`, so a
+           switch re-reads the stored data; the previous results stay until
+           the new ones arrive. Counts are every species reported in the
+           month's loaded data, and are left off when nothing is loaded. -->
+      <nav class="list-scope" aria-label="Species reported this month: All, Need or Seen">
+        {#each FORECAST_LISTS as l (l)}
+          <a
+            id={`forecast-list-${l}`}
+            class:current={data.list === l}
+            href={forecastListHref(page.url, l)}
+            aria-current={data.list === l ? "true" : undefined}
+            title={FORECAST_LIST_MEANING[l]}
+            data-sveltekit-noscroll
+            data-sveltekit-keepfocus
+            ><span class="list-mark" aria-hidden="true"
+              >{data.list === l ? "●" : "○"}</span
+            >{FORECAST_LIST_LABEL[l]}{#if covered > 0}{" "}<span class="list-count"
+                >{v.listCounts[l]}</span
+              >{/if}</a
+          >
+        {/each}
+      </nav>
+      {#if listUpdating}
+        <p class="muted updating" role="status">Updating…</p>
+      {/if}
       <!-- Coverage pill (GROK Phase-2 pin): counts always visible, never
            truncated, max two wrapped lines at 320px; Manage is the ≥48px
            entry to the inline panel below. -->
@@ -911,7 +955,8 @@
             <input type="hidden" name="place" value={data.placeQuery} />
           {/if}
           <input type="hidden" name="dist" value={data.dist} />
-          <p class="label">Best month for your needs here</p>
+          {#if data.list !== "need"}<input type="hidden" name="list" value={data.list} />{/if}
+          <p class="label">Best month {FORECAST_LIST_FOR[shownList]} here</p>
           {#if richest}
             <p class="yearlead">
               {MONTH_NAMES[richest.month - 1]} is richest —
@@ -926,7 +971,7 @@
               {/if}
             </p>
           {/if}
-          <div class="yeargrid" role="group" aria-label="Needed species by month">
+          <div class="yeargrid" role="group" aria-label={`Likely and possible ${FORECAST_LIST_NOUN[shownList]} by month`}>
             {#each v.year as m (m.month)}
               {@const score = m.likely + m.possible}
               <button
@@ -950,8 +995,15 @@
       {#if covered > 0}
         {#if v.species.length === 0}
           <p>
-            No needed species in the loaded data for
-            {MONTH_NAMES[v.month - 1]} — nice life list!
+            {#if shownList === "need"}
+              No needed species in the loaded data for
+              {MONTH_NAMES[v.month - 1]} — nice life list!
+            {:else if shownList === "seen"}
+              None of the species you've seen are in the loaded data for
+              {MONTH_NAMES[v.month - 1]}.
+            {:else}
+              No species in the loaded data for {MONTH_NAMES[v.month - 1]}.
+            {/if}
           </p>
         {:else}
           <p class="summary">
@@ -959,7 +1011,7 @@
             {#if possible.length > 0}
               · {possible.length} possible
             {/if}
-            needed species in {MONTH_NAMES[v.month - 1]}
+            {FORECAST_LIST_NOUN[shownList]} in {MONTH_NAMES[v.month - 1]}
             {#if longshots.length + lowSampled.length > 0}
               <span class="muted">
                 · {longshots.length + lowSampled.length} long shots below</span
@@ -972,7 +1024,10 @@
                 {@const where = speciesWhereHref(s.code)}
                 <li>
                   <div class="sp">
-                    <a href={speciesHref(s.code)} class="name">{s.comName}</a>
+                    <span class="namecell"
+                      ><a href={speciesHref(s.code)} class="name">{s.comName}</a
+                      >{#if shownList === "all" && s.seen}<Badge kind="seen" label="Seen" />{/if}</span
+                    >
                     <span class="freq"
                       >{pct(s.areaFreq)} of checklists (n={s.areaN.toLocaleString()})</span
                     >
@@ -1036,12 +1091,13 @@
       {#if countyNeeds.length > 0 && v.regionName}
         <div class="counties">
           <h3 class="band">
-            Best counties in {v.regionName} for your needs —
+            Best counties in {v.regionName} {FORECAST_LIST_FOR[shownList]} —
             {MONTH_NAMES[v.month - 1]}
           </h3>
           <p class="muted">
             From statewide county data already loaded. Ranked by how many of
-            your needs are likely there.
+            {shownList === "need" ? "your needs" : shownList === "seen" ? "the species you've seen" : "all species"}
+            are likely there.
           </p>
           <ol class="needs">
             {#each countyNeeds.slice(0, 10) as c (c.code)}
@@ -1575,6 +1631,47 @@
     min-height: 48px;
     display: inline-flex;
     align-items: center;
+  }
+  .namecell {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  /* td-a8ebec: the same All / Need / Seen pills as Home's list. */
+  .list-scope {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 12px;
+  }
+  .list-scope a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 48px;
+    padding: 8px 18px;
+    border: 1px solid var(--border);
+    border-radius: 24px;
+    background: var(--bg);
+    color: var(--text);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .list-scope a.current {
+    border: 2px solid var(--accent);
+    background: var(--card);
+    color: var(--accent);
+  }
+  .list-scope a:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .list-count {
+    font-weight: 400;
+  }
+  .updating {
+    margin: 0 0 8px;
   }
   .freq {
     color: var(--muted);

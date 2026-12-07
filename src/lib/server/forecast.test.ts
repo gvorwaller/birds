@@ -370,6 +370,20 @@ describe("buildForecastSpecies", () => {
     expect(out.map((s) => s.code)).toEqual(["needed"]);
   });
 
+  it("follows the All / Need / Seen choice and flags seen species (td-a8ebec)", () => {
+    const denom = new Map([["L1", 1000]]);
+    const rows = [agg("seenone", "L1", 500), agg("needed", "L1", 100)];
+    const seen = new Set(["seenone"]);
+    const pick = (list: "all" | "need" | "seen") =>
+      buildForecastSpecies(rows, denom, locNames, seen, list).map((s) => [s.code, s.seen]);
+    expect(pick("need")).toEqual([["needed", false]]);
+    expect(pick("seen")).toEqual([["seenone", true]]);
+    expect(pick("all")).toEqual([
+      ["seenone", true],
+      ["needed", false],
+    ]);
+  });
+
   it("flags low-sample areas and sorts them after well-sampled species", () => {
     // Well-sampled hotspot vs a separate run with tiny n.
     const denom = new Map([["L1", MIN_MONTH_N - 1]]);

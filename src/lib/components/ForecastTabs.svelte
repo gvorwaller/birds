@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { hasIdentityParam, restoreDecision } from '$lib/forecast-restore';
 	import { normalizeLatestParam } from '$lib/time-windows';
+	import { parseForecastList, type ForecastList } from '$lib/forecast-list';
 
 	/**
 	 * The two forecast modes presented as one workspace (UX doc #2): tabs named
@@ -39,6 +40,12 @@
 		`forecast-params-${m}-u${page.data.user?.id ?? 'anon'}`;
 
 	let remembered = $state<Record<'area' | 'species', string>>({ area: '', species: '' });
+	// td-a8ebec: the Area tab's All / Need / Seen choice is remembered on its
+	// own, because the saved-home view (no place in the URL) is never saved as
+	// a search. Updated on every Area visit, so choosing Need clears it. Only
+	// the tab link uses it; a bare arrival stays Need (restoreDecision).
+	const LIST_KEY = `forecast-list-area-u${page.data.user?.id ?? 'anon'}`;
+	let rememberedList = $state<ForecastList>('need');
 
 	$effect(() => {
 		if (!browser) return;
@@ -56,7 +63,13 @@
 					sp.get('dist')
 				);
 				if (hasIdentity) localStorage.setItem(KEY(mode), params);
+				if (mode === 'area') {
+					const list = parseForecastList(sp.get('list'));
+					if (list === 'need') localStorage.removeItem(LIST_KEY);
+					else localStorage.setItem(LIST_KEY, list);
+				}
 			}
+			rememberedList = parseForecastList(localStorage.getItem(LIST_KEY));
 			remembered = {
 				area: localStorage.getItem(KEY('area')) ?? '',
 				species: localStorage.getItem(KEY('species')) ?? ''
@@ -120,8 +133,13 @@
 		if (month != null) sp.set('month', String(month));
 		// td-bb214e: the species card's Latest window belongs to Species only,
 		// written as parsed; an Area link never carries it.
-		if (target === 'area') sp.delete('latest');
-		else normalizeLatestParam(sp);
+		if (target === 'area') {
+			sp.delete('latest');
+			if (target !== mode) {
+				if (rememberedList === 'need') sp.delete('list');
+				else sp.set('list', rememberedList);
+			}
+		} else normalizeLatestParam(sp);
 		const qs = sp.toString();
 		return qs ? `${ROUTES[target]}?${qs}` : ROUTES[target];
 	}

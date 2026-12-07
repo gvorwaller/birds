@@ -254,6 +254,17 @@
 						hotspots and a "Where in the state" jump.
 					</li>
 					<li>
+						Under the results heading, <strong>All</strong>,
+						<strong>Need</strong> and <strong>Seen</strong> choose which species
+						the forecast is about, the same choice as Home's list. Each shows how
+						many species were reported that month in the loaded hotspots, long
+						shots included. Need is where it starts. All
+						marks the ones on your life list <strong>Seen</strong>. The month
+						strip and the best counties follow the choice, so All shows the
+						month and counties richest in birds of any kind. The choice is kept
+						when you change the month, the place or the distance.
+					</li>
+					<li>
 						When the map opens, its <strong>Choose a forecast location</strong>
 						heading is brought into view. Search or tap to place a draft pin, then
 						use <strong>Forecast near …</strong> to apply it. <strong>Cancel</strong>
@@ -263,7 +274,7 @@
 						Species that concentrate at one site say
 						<strong>"mostly at …"</strong>; ones you'll bump into anywhere say
 						<strong>"widespread"</strong>. A year strip shows which month is
-						<strong>richest</strong> in needs at this spot, so you can pick the
+						<strong>richest</strong> in the species you chose at this spot, so you can pick the
 						month around the place instead of the other way round.
 					</li>
 					<li>

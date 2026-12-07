@@ -60,3 +60,33 @@ describe("restoreDecision (td-671082)", () => {
     });
   });
 });
+
+describe("restoreDecision keeps the arriving All / Need / Seen choice (td-a8ebec)", () => {
+  const SAVED = "place=Portland&month=3&list=all";
+  const target = (current: string) => {
+    const d = restoreDecision(current, SAVED, "area");
+    if (!d.restore) throw new Error("expected a restore");
+    return new URLSearchParams(d.target);
+  };
+
+  it("a bare arrival is Need, whatever the saved search held", () => {
+    const t = target("");
+    expect(t.get("place")).toBe("Portland");
+    expect(t.has("list")).toBe(false);
+  });
+
+  it("an explicit choice in the arriving URL wins over the saved one", () => {
+    expect(target("list=seen").get("list")).toBe("seen");
+    expect(target("list=all&month=5").get("list")).toBe("all");
+    expect(target("list=need").has("list")).toBe(false);
+  });
+
+  it("an unrecognized arriving value means Need", () => {
+    expect(target("list=ALL").has("list")).toBe(false);
+  });
+
+  it("the Species tab never gains a list", () => {
+    const d = restoreDecision("list=seen", "species=osprey&region=US-FL", "species");
+    expect(d.restore && new URLSearchParams(d.target).get("list")).toBe(null);
+  });
+});

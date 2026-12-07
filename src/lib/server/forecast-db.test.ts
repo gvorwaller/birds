@@ -412,6 +412,11 @@ describe.skipIf(!dbUp)("forecast SQL against birds_test", () => {
     // A species on the life list is never a need (filtered in SQL, td-3bf3a2).
     expect(await rankCountiesForNeeds(0, "US-QQ", 1, new Set(["testsp"]))).toEqual([]);
     expect(await rankCountiesForNeeds(0, "US-QQ", 1, new Set(["othersp"]))).toHaveLength(1);
+    // td-a8ebec: Seen ranks only life-list species, All ranks every species.
+    expect(await rankCountiesForNeeds(0, "US-QQ", 1, new Set(["testsp"]), "seen")).toHaveLength(1);
+    expect(await rankCountiesForNeeds(0, "US-QQ", 1, new Set(["othersp"]), "seen")).toEqual([]);
+    expect(await rankCountiesForNeeds(0, "US-QQ", 1, new Set(["testsp"]), "all")).toHaveLength(1);
+    expect(await rankCountiesForNeeds(0, "US-QQ", 1, new Set(["othersp"]), "all")).toHaveLength(1);
   });
 
   it("rankCountiesForNeeds handles variable-width codes and excludes grandchildren under a country-level code (td-f1d6da)", async () => {
