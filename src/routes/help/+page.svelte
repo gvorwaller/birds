@@ -275,7 +275,9 @@
 						<strong>"mostly at …"</strong>; ones you'll bump into anywhere say
 						<strong>"widespread"</strong>. A year strip shows which month is
 						<strong>richest</strong> in the species you chose at this spot, so you can pick the
-						month around the place instead of the other way round.
+						month around the place instead of the other way round. Each month's
+						box shows its number of likely species plus possible ones, with both
+						counts written underneath; long shots are not counted.
 					</li>
 					<li>
 						The forecast uses <em>every</em> loaded hotspot in range —

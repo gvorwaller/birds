@@ -971,6 +971,13 @@
               {/if}
             </p>
           {/if}
+          <!-- td-a8ebec follow-up: say what the box's number adds up (owner:
+               "possible" read as unclear until explained). -->
+          <p class="yearkey">
+            Each month's number is its likely species (on
+            <span class="nowrap">20% or more</span> of checklists) plus possible
+            ones <span class="nowrap">(5–19%)</span>. Long shots are not counted.
+          </p>
           <div class="yeargrid" role="group" aria-label={`Likely and possible ${FORECAST_LIST_NOUN[shownList]} by month`}>
             {#each v.year as m (m.month)}
               {@const score = m.likely + m.possible}
@@ -983,9 +990,12 @@
               >
                 <span class="ym">{MONTH_NAMES[m.month - 1].slice(0, 3)}</span>
                 <span class="ys">{score}</span>
-                <span class="yl"
-                  >{m.likely > 0 ? `${m.likely} likely` : score > 0 ? "possible" : "—"}</span
-                >
+                {#if score > 0}
+                  <span class="yl">{m.likely} likely</span>
+                  <span class="yl">{m.possible} possible</span>
+                {:else}
+                  <span class="yl">—</span>
+                {/if}
               </button>
             {/each}
           </div>
@@ -1581,6 +1591,15 @@
   .yeargrid .yl {
     font-size: 0.68rem;
     color: var(--muted);
+    line-height: 1.25;
+  }
+  .nowrap {
+    white-space: nowrap;
+  }
+  .yearkey {
+    margin: 0 0 8px;
+    font-size: 0.85rem;
+    color: var(--muted);
   }
   .band {
     font-size: 0.92rem;
@@ -1753,9 +1772,11 @@
       grid-column: 1 / -1;
     }
   }
+  /* Two rows of six on wide screens: twelve boxes in a row are too narrow
+     for the "N likely / N possible" labels and ran past the card. */
   @media (min-width: 1024px) {
     .yeargrid {
-      grid-template-columns: repeat(12, 1fr);
+      grid-template-columns: repeat(6, 1fr);
     }
   }
 </style>
