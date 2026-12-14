@@ -151,8 +151,8 @@
 
 {#each shown as { c, u, id, source } (id)}
 	{@const status = u ? liveActive(u) : null}
-	<section class="card" id="ext-near-{id}" aria-labelledby="ext-near-{id}-title">
-		<h2 id="ext-near-{id}-title">Reported on {source.name} near {placeLabel}</h2>
+	<details class="card section-fold" id="ext-near-{id}" open>
+		<summary><h2 id="ext-near-{id}-title">Reported on {source.name} near {placeLabel}</h2></summary>
 		<p class="callout">
 			Counts of reports sent to {source.name}, not checklist frequency or the chance of seeing a bird.
 		</p>
@@ -274,7 +274,7 @@
 		{:else}
 			<ExternalAttribution source={source} />
 		{/if}
-	</section>
+	</details>
 {/each}
 
 <style>

@@ -97,8 +97,8 @@
 	}
 </script>
 
-<section class="card" id="external-sources" aria-labelledby="external-sources-title">
-	<h2 id="external-sources-title">Reports from other sources</h2>
+<details class="card section-fold" id="external-sources" open>
+	<summary><h2 id="external-sources-title">Reports from other sources</h2></summary>
 	<p class="callout">
 		Counts of reports people sent to these sources, not eBird checklist frequency or the chance of seeing a bird. Each
 		region is loaded on its own and takes a few minutes.
@@ -218,7 +218,7 @@
 			</div>
 		{/each}
 	{/if}
-</section>
+</details>
 
 <style>
 	.card {

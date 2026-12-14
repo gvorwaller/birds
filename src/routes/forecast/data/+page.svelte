@@ -25,6 +25,8 @@
   import ProgressBar from "$components/ProgressBar.svelte";
   import Skeleton from "$components/Skeleton.svelte";
   import ExternalSourcesCard from "$lib/components/external/ExternalSourcesCard.svelte";
+  import OnThisPage, { type OnPageSection } from "$components/OnThisPage.svelte";
+  import { openEnclosingDetails } from "$lib/section-navigation";
   import type { ActionData, PageData } from "./$types";
   import MapPicker, { type PickedLocation } from "$components/MapPicker.svelte";
   import {
@@ -137,6 +139,18 @@
     groupCountriesByGeographicArea(loadedCountries),
   );
   const totalCountryCount = $derived(loadedCountries.length);
+  // td-aae2f6: every card folds; "On this page" lists the ones showing, in
+  // page order, with the same conditions as the markup below.
+  const onPageSections = $derived.by<OnPageSection[]>(() => {
+    const out: OnPageSection[] = [{ id: "discovery", label: "Find" }];
+    if (data.frequencyCorrections.length > 0) out.push({ id: "adjusted-values", label: "Adjusted values" });
+    out.push({ id: "background-work", label: "Background loads" });
+    if (!data.isViewer) out.push({ id: "load-region", label: "Load a region" });
+    out.push({ id: "loaded-data", label: "Loaded data" });
+    out.push({ id: "external-sources", label: "Other sources" });
+    if (data.failed.length > 0) out.push({ id: "failed-loads", label: "Failed loads" });
+    return out;
+  });
 
   // Every StateGroup reaching this template — top-level (US) or nested
   // inside a CountrySection (everywhere else) — is level "subnational1"; a
@@ -920,6 +934,8 @@
     void tick().then(() => {
       const el = document.getElementById(target);
       if (!el) return;
+      // The section may have been folded earlier in this visit (td-aae2f6).
+      openEnclosingDetails(el);
       el.scrollIntoView({ block: "start" });
       el.focus({ preventScroll: true });
     });
@@ -1553,8 +1569,10 @@
     a year, when a new complete year of checklists becomes available.
   </p>
 
-  <section class="card hub-target" id="discovery" aria-labelledby="discovery-title">
-    <h2 id="discovery-title">Find a country, region, county or hotspot</h2>
+  <OnThisPage sections={onPageSections} />
+
+  <details class="card section-fold hub-target" id="discovery" open>
+    <summary><h2 id="discovery-title">Find a country, region, county or hotspot</h2></summary>
     <form method="GET" action={`${page.url.pathname}#${HUB_RESULTS_ID}`} class="findform" role="search">
       {#each preservedParams as [pname, pvalue], i (`keep-${i}-${pname}-${pvalue}`)}
         <input type="hidden" name={pname} value={pvalue} />
@@ -1792,7 +1810,7 @@
         <a class="clear-discovery" href={clearDiscoveryHref}>Clear search</a>
       </div>
     {/if}
-  </section>
+  </details>
 
   {#if form && "error" in form && form.error}
     <p class="error">{form.error}</p>
@@ -1806,11 +1824,10 @@
   {/if}
 
   {#if data.frequencyCorrections.length > 0}
-    <section class="card">
-      <details class="correction-section">
-        <summary>
-          <h2>Adjusted source values ({data.frequencyCorrections.length})</h2>
-        </summary>
+    <details class="card section-fold correction-section" id="adjusted-values">
+      <summary>
+        <h2>Adjusted source values ({data.frequencyCorrections.length})</h2>
+      </summary>
         <p class="notice">
           eBird occasionally returns a frequency above its documented 100% maximum,
           usually where very few checklists exist. The forecast stores 100% and keeps
@@ -1829,12 +1846,11 @@
             </li>
           {/each}
         </ul>
-      </details>
-    </section>
+    </details>
   {/if}
 
-  <section class="card" id="background-work">
-    <h2>Background loads</h2>
+  <details class="card section-fold" id="background-work" open>
+    <summary><h2>Background loads</h2></summary>
     {#if nextEnrichmentScanAt}
       <p class="nextscan">
         Next enrichment scan — {fmtNextScan(nextEnrichmentScanAt)}
@@ -1948,11 +1964,11 @@
         </ul>
       </details>
     {/if}
-  </section>
+  </details>
 
   {#if !data.isViewer}
-    <section class="card hub-target" id="load-region">
-      <h2>Load a region</h2>
+    <details class="card section-fold hub-target" id="load-region" open>
+      <summary><h2>Load a region</h2></summary>
       {#if data.preselectRegion}
         <p class="notice" role="status">
           Preselected from your search: <strong>{data.states.find((r) => r.code === data.preselectRegion)?.name ?? data.preselectRegion}</strong>.
@@ -2049,15 +2065,17 @@
           </p>
         {/if}
       {/if}
-    </section>
+    </details>
   {/if}
 
-  <section class="card">
+  <details class="card section-fold" id="loaded-data" open>
+    <summary><h2>
+      Loaded data ({totalCountryCount} countr{totalCountryCount === 1 ? "y" : "ies"}
+      · {@render speciesTotal("world", "world")})
+    </h2></summary>
+    <!-- The Reload button sits under the fold heading, not in it: a button
+         inside a <summary> would be a control inside a control. -->
     <div class="section-head">
-      <h2>
-        Loaded data ({totalCountryCount} countr{totalCountryCount === 1 ? "y" : "ies"}
-        · {@render speciesTotal("world", "world")})
-      </h2>
       <button
         type="button"
         class="secondary reload"
@@ -2104,7 +2122,7 @@
         </details>
       {/if}
     {/if}
-  </section>
+  </details>
 
   <!-- Reports from other sources (td-eec7db Phase 3): its own card, not the
        eBird inventory above, so a region eBird hasn't loaded still has one. -->
@@ -2115,11 +2133,10 @@
   />
 
   {#if data.failed.length > 0}
-    <section class="card">
-      <details class="failed-section" bind:open={failedOpen}>
-        <summary>
-          <h2>Failed loads ({data.failed.length})</h2>
-        </summary>
+    <details class="card section-fold failed-section" id="failed-loads" bind:open={failedOpen}>
+      <summary>
+        <h2>Failed loads ({data.failed.length})</h2>
+      </summary>
         <p class="notice">
           These locations were attempted but have no stored data. eBird's export
           sometimes errors on individual hotspots — retrying later often works.
@@ -2171,8 +2188,7 @@
           {/each}
         </ul>
         {/if}
-      </details>
-    </section>
+    </details>
   {/if}
 
   <p class="attribution">
@@ -2251,9 +2267,6 @@
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
-  }
-  .section-head h2 {
-    margin: 0;
   }
   .reload {
     font-size: 0.82rem;
@@ -2443,28 +2456,6 @@
   button.secondary:disabled {
     opacity: 0.5;
     cursor: default;
-  }
-  .failed-section summary {
-    cursor: pointer;
-    list-style: none;
-    min-height: 48px;
-    display: flex;
-    align-items: center;
-  }
-  .failed-section summary::-webkit-details-marker {
-    display: none;
-  }
-  .failed-section summary h2 {
-    margin: 0;
-  }
-  .failed-section summary::before {
-    content: "▸";
-    color: var(--accent);
-    margin-right: 8px;
-    font-size: 0.9rem;
-  }
-  .failed-section[open] summary::before {
-    content: "▾";
   }
   .failed {
     list-style: none;
@@ -2695,16 +2686,6 @@
   }
   .attribution a {
     color: var(--muted);
-  }
-  .correction-section summary {
-    cursor: pointer;
-    min-height: 48px;
-    display: flex;
-    align-items: center;
-  }
-  .correction-section summary h2 {
-    display: inline;
-    margin: 0;
   }
   .corrections {
     list-style: none;

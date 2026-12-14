@@ -175,7 +175,7 @@ describe('ExternalNearCard', () => {
 
 	it('adds the unloaded county to the same source card and shows a load in progress', () => {
 		const h = html({ unloaded: [unloaded({ active: { status: 'running', done: 0, total: 0, phase: null } })] });
-		expect((h.match(/<section/g) ?? []).length).toBe(1);
+		expect((h.match(/<details class="card section-fold[ "]/g) ?? []).length).toBe(1);
 		expect(text(h)).toContain('Loading now.');
 		expect(h).not.toContain('<form');
 	});

@@ -106,8 +106,8 @@
 {#each cards as c (c.source.id)}
 	{@const total = c.months ? c.months.reduce((a, b) => a + b, 0) : 0}
 	{@const status = liveActive(c)}
-	<section class="card" id="ext-reports-{c.source.id}" aria-labelledby="ext-reports-{c.source.id}-title">
-		<h2 id="ext-reports-{c.source.id}-title">Reported on {c.source.name}</h2>
+	<details class="card section-fold" id="ext-reports-{c.source.id}" open>
+		<summary><h2 id="ext-reports-{c.source.id}-title">Reported on {c.source.name}</h2></summary>
 		<p class="callout">
 			Counts of reports sent to {c.source.name}, not checklist frequency or the chance of seeing this bird.
 		</p>
@@ -290,7 +290,7 @@
 		{:else}
 			<ExternalAttribution source={c.source} />
 		{/if}
-	</section>
+	</details>
 {/each}
 
 <style>

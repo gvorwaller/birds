@@ -164,7 +164,7 @@ describe("Phase 8B Hotspots & data discovery UI contract", () => {
     expect(page).toContain('<td id={hubNodeId(b.countyCode)} class="hub-target" tabindex="-1">');
     // td-b6be76: the failed section is bound to state that starts open for a
     // failed-hotspot landing (and its rows render only while it's open).
-    expect(page).toContain('<details class="failed-section" bind:open={failedOpen}>');
+    expect(page).toContain('<details class="card section-fold failed-section" id="failed-loads" bind:open={failedOpen}>');
     expect(page).toContain('let failedOpen = $state(untrack(() => data.focus?.kind === "failed"));');
     expect(page).toContain("{#if failedOpen}");
     expect(page).toContain('<li id={hubFailedId(f.locCode)} class="hub-target" class:unverified={f.unverified} tabindex="-1">');
@@ -175,7 +175,7 @@ describe("Phase 8B Hotspots & data discovery UI contract", () => {
   });
 
   it("preselects the existing Load form without submitting it, and preserves unrelated parameters", () => {
-    expect(page).toContain('<section class="card hub-target" id="load-region">');
+    expect(page).toContain('<details class="card section-fold hub-target" id="load-region" open>');
     expect(page).toContain('<select id="region-select" name="region" required value={data.preselectRegion ?? ""}>');
     expect(page).toContain("Nothing has been loaded; choose <em>Load data</em> below if you want it.");
     expect(page).toContain('for (const name of ["region", "show"]) next.delete(name);');
@@ -258,7 +258,7 @@ describe("Phase 8B Hotspots & data discovery UI contract", () => {
   it("routes a reported location to the failed-load recovery row and labels that row", () => {
     // td-b6be76: the failed section is bound to state that starts open for a
     // failed-hotspot landing (and its rows render only while it's open).
-    expect(page).toContain('<details class="failed-section" bind:open={failedOpen}>');
+    expect(page).toContain('<details class="card section-fold failed-section" id="failed-loads" bind:open={failedOpen}>');
     expect(page).toContain('let failedOpen = $state(untrack(() => data.focus?.kind === "failed"));');
     expect(page).toContain("{#if failedOpen}");
     expect(page).toContain('<span class="unverified-tag">reported location — hotspot status unverified</span>');

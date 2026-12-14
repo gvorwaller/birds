@@ -11,6 +11,7 @@
   import FrequencyChart from "$components/FrequencyChart.svelte";
   import ProgressBar from "$components/ProgressBar.svelte";
   import Skeleton from "$components/Skeleton.svelte";
+  import OnThisPage, { type OnPageSection } from "$components/OnThisPage.svelte";
   import MonthPicker from "$components/MonthPicker.svelte";
   import ExternalSpeciesCard from "$lib/components/external/ExternalSpeciesCard.svelte";
   import ExternalSpeciesSummary from "$lib/components/external/ExternalSpeciesSummary.svelte";
@@ -220,6 +221,20 @@
 
   // All selected hotspots go on the map — loaded ones as green "need" pins,
   // not-yet-loaded candidates as gray "pending" pins (UX doc #5).
+  // td-aae2f6: every card folds; "On this page" lists the ones showing, in
+  // page order, with the same conditions as the markup below.
+  const onPageSections = $derived.by<OnPageSection[]>(() => {
+    const out: OnPageSection[] = [{ id: "species-search", label: "Species and place" }];
+    if (!data.taxon || !data.region) return out;
+    out.push({ id: "species-forecast", label: "Through the year" });
+    if (data.externalCards && data.externalCards.length > 0)
+      for (const c of data.externalCards) out.push({ id: `ext-reports-${c.source.id}`, label: c.source.name });
+    else if (data.externalCountry && data.externalCountry.length > 0)
+      out.push({ id: "external-by-region", label: "Other sources" });
+    out.push({ id: "where-in-region", label: `Where in ${data.region.name}` });
+    if (data.hotspotError || (data.county && data.countyHotspots)) out.push({ id: "county-hotspots", label: "Hotspots" });
+    return out;
+  });
   const hotspotPoints = $derived.by((): ObsPoint[] => {
     if (!data.countyHotspots) return [];
     const byCode = new Map(
@@ -292,8 +307,10 @@
     frequencies. <a href="/forecast/data">Hotspots &amp; data</a> shows what's
     loaded.
   </p>
+  <OnThisPage sections={onPageSections} />
 
-  <section class="card">
+  <details class="card section-fold" id="species-search" open>
+    <summary><h2>Species and place</h2></summary>
     {#if data.countries.length > 0}
       <div class="row countrypick">
         {#if countryReady}
@@ -403,11 +420,11 @@
         </ul>
       {/if}
     {/if}
-  </section>
+  </details>
 
   {#if data.taxon && data.region}
-    <section class="card">
-      <h2>{data.taxon.com_name} in {data.region.name}</h2>
+    <details class="card section-fold" id="species-forecast" open>
+      <summary><h2>{data.taxon.com_name} in {data.region.name}</h2></summary>
 
       {#if data.forecast}
         {@const f = data.forecast}
@@ -537,7 +554,7 @@
           <a href="/forecast/data">Hotspots &amp; data</a>.
         </p>
       {/if}
-    </section>
+    </details>
 
     <!-- Reports from other sources (td-eec7db Phase 3): counts of reports,
          beside eBird's checklist frequencies above, never mixed into them. -->
@@ -555,20 +572,20 @@
         result={form && ("externalQueued" in form || "externalError" in form) ? form : null}
       />
     {:else if data.externalCountry && data.externalCountry.length > 0}
-      <section class="card">
-        <h2>{data.taxon.com_name} reported in {data.region.name}, by region</h2>
+      <details class="card section-fold" id="external-by-region" open>
+        <summary><h2>{data.taxon.com_name} reported in {data.region.name}, by region</h2></summary>
         <ExternalSpeciesSummary
           summaries={data.externalCountry}
           speciesCode={data.taxon.species_code}
           speciesName={data.taxon.com_name}
           latest={data.latest}
         />
-      </section>
+      </details>
     {/if}
 
     {#if data.taxon && data.region}
-      <section class="card">
-        <h2>Where in {data.region.name}</h2>
+      <details class="card section-fold" id="where-in-region" open>
+        <summary><h2>Where in {data.region.name}</h2></summary>
         <form method="GET" class="monthform">
           <input type="hidden" name="species" value={data.taxon.species_code} />
           <input type="hidden" name="region" value={data.region.code} />
@@ -773,33 +790,37 @@
             {/if}
           {/if}
         {/if}
-      </section>
+      </details>
     {/if}
 
     {#if data.hotspotError}
       <!-- Mutually exclusive with the drill section, so the anchor is safe. -->
-      <section class="card" id="county-hotspots">
-        <h2>Hotspots</h2>
+      <details class="card section-fold" id="county-hotspots" open>
+        <summary><h2>Hotspots</h2></summary>
         <p class="error">{data.hotspotError}</p>
-      </section>
+      </details>
     {/if}
 
     {#if data.county && data.countyHotspots}
       {@const ch = data.countyHotspots}
       {@const uncovered = ch.selected.filter((h) => !h.current).length}
-      <section class="card" id="county-hotspots">
-        <h2>
+      <details class="card section-fold" id="county-hotspots" open>
+        <summary><h2>
           Hotspots in {data.county.name}{data.county.seat
             ? ` (${data.county.seat})`
             : ""} — {MONTH_NAMES[data.month - 1]}
+        </h2></summary>
+        <!-- The map link sits outside the fold heading: a link inside a
+             <summary> would be a control inside a control. -->
+        <p class="countymap">
           <a
             class="seatmap"
             href={mapsPlaceUrl({ name: data.county.mapQuery })}
             target="_blank"
             rel="noopener"
-            title="Show {data.county.name} on Google Maps">📍 Map</a
+            title="Show {data.county.name} on Google Maps">📍 {data.county.name} on Google Maps</a
           >
-        </h2>
+        </p>
         <p class="coverage">
           {#if ch.dataYears}{ch.dataYears.begin}–{ch.dataYears.end} ·
           {/if}{ch.selected.length} of {ch.totalInCounty} hotspots — picked by
@@ -940,7 +961,7 @@
             <ObsMap points={hotspotPoints} />
           </div>
         {/if}
-      </section>
+      </details>
     {/if}
   {/if}
 
@@ -1101,6 +1122,12 @@
     font-weight: 600;
     font-size: 0.88rem;
     margin-bottom: 4px;
+  }
+  .countymap {
+    margin: 0 0 4px;
+  }
+  .countymap .seatmap {
+    padding-left: 0;
   }
   .coverage {
     color: var(--muted);

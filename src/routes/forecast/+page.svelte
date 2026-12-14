@@ -14,10 +14,12 @@
   import { jobsPoll } from "$lib/job-poll.svelte";
   import { jobPresentationText } from "$lib/job-presentation";
   import { speciesLinkHref } from "$lib/species-context";
+  import { shouldEnhanceSectionLink } from "$lib/section-navigation";
   import { SPECIES_DEFAULT_BACK_DAYS } from "$lib/time-windows";
   import PathNavigation from "$components/PathNavigation.svelte";
   import ExternalNearCard from "$components/external/ExternalNearCard.svelte";
   import Badge from "$components/Badge.svelte";
+  import OnThisPage, { jumpToSection, type OnPageSection } from "$components/OnThisPage.svelte";
   import {
     FORECAST_LISTS,
     FORECAST_LIST_FOR,
@@ -326,6 +328,32 @@
 
   // `analyzed` is now every loaded hotspot in range — all rows have data.
   const covered = $derived(view ? view.analyzed.length : 0);
+  // td-aae2f6: every card folds; "On this page" lists the ones showing, in
+  // page order, with the same conditions as the markup below.
+  const speciesHeading = $derived(
+    view
+      ? `${FORECAST_LIST_NOUN[shownList].charAt(0).toUpperCase()}${FORECAST_LIST_NOUN[shownList].slice(1)} in ${MONTH_NAMES[view.month - 1]}`
+      : "",
+  );
+  const onPageSections = $derived.by<OnPageSection[]>(() => {
+    const out: OnPageSection[] = [{ id: "forecast-search", label: "Place and month" }];
+    if (view && data.location) {
+      out.push({ id: "forecast-results", label: "Overview" });
+      if (covered > 0 && view.year.some((m) => m.likely + m.possible + m.longshot > 0))
+        out.push({ id: "best-month", label: "Best month" });
+      if (covered > 0) out.push({ id: "forecast-species", label: "Species" });
+      if (countyNeeds.length > 0 && view.regionName) out.push({ id: "best-counties", label: "Best counties" });
+      out.push({ id: "hotspots-in-use", label: "Hotspots in use" });
+    }
+    if (data.location) {
+      const ext = [
+        ...data.externalNear.map((c) => c.source),
+        ...externalUnloaded.filter((u) => !data.externalNear.some((c) => c.source.id === u.source.id)).map((u) => u.source),
+      ];
+      for (const src of ext) out.push({ id: `ext-near-${src.id}`, label: src.name });
+    }
+    return out;
+  });
   const wellSampled = $derived(
     view ? view.species.filter((s) => !s.lowSample) : [],
   );
@@ -439,8 +467,10 @@
     checklist frequencies.
     <a href="/forecast/data">Hotspots &amp; data</a> shows what's loaded.
   </p>
+  <OnThisPage sections={onPageSections} />
 
-  <section class="card">
+  <details class="card section-fold" id="forecast-search" open>
+    <summary><h2>Place and month</h2></summary>
     <form method="GET" class="filters">
       {#if data.returnLink.href !== "/"}<input type="hidden" name="returnTo" value={data.returnLink.href} />{/if}
       {#if returnLabel}<input type="hidden" name="returnLabel" value={returnLabel} />{/if}
@@ -540,7 +570,7 @@
         <a href="/settings">Settings</a>.
       </p>
     {/if}
-  </section>
+  </details>
 
   {#if analysisPending}
     <!-- Streamed (Gaylon 2026-08-31): a full document load has no client-side
@@ -552,10 +582,10 @@
   {/if}
   {#if view && data.location}
     {@const v = view}
-    <section class="card">
-      <h2>
+    <details class="card section-fold" id="forecast-results" open>
+      <summary><h2>
         {MONTH_NAMES[v.month - 1]} near {data.location.label}
-      </h2>
+      </h2></summary>
       <!-- td-a8ebec: plain links like Home's list pills (a real URL each, so
            they can be shared or opened in a new tab; the results themselves
            are streamed and need JavaScript). The loader reads `list`, so a
@@ -618,7 +648,7 @@
       {#each externalPointers as x (x.id)}
         <!-- Never added into the eBird numbers (owner rule, td-eec7db). -->
         <p class="extpointer">
-          <a href="#ext-near-{x.id}"
+          <a href="#ext-near-{x.id}" onclick={(event) => { if (!shouldEnhanceSectionLink(event)) return; event.preventDefault(); void jumpToSection(`ext-near-${x.id}`); }}
             >{x.name}: {x.needs > 0
               ? `${x.needs} needed species reported within ${formatDistance(data.dist, "mi")}`
               : `${x.species} species reported within ${formatDistance(data.dist, "mi")}, none you need`} ↓</a
@@ -945,7 +975,11 @@
         </p>
       {/if}
 
+    </details>
+
       {#if covered > 0 && v.year.some((m) => m.likely + m.possible + m.longshot > 0)}
+      <details class="card section-fold" id="best-month" open>
+        <summary><h2>Best month {FORECAST_LIST_FOR[shownList]} here</h2></summary>
         <form method="GET" class="yearform">
           {#if data.originKind === "pin" && data.location}
             <input type="hidden" name="lat" value={data.location.lat.toFixed(5)} />
@@ -956,7 +990,6 @@
           {/if}
           <input type="hidden" name="dist" value={data.dist} />
           {#if data.list !== "need"}<input type="hidden" name="list" value={data.list} />{/if}
-          <p class="label">Best month {FORECAST_LIST_FOR[shownList]} here</p>
           {#if richest}
             <p class="yearlead">
               {MONTH_NAMES[richest.month - 1]} is richest —
@@ -1000,9 +1033,12 @@
             {/each}
           </div>
         </form>
+      </details>
       {/if}
 
       {#if covered > 0}
+      <details class="card section-fold" id="forecast-species" open>
+        <summary><h2>{speciesHeading}</h2></summary>
         {#if v.species.length === 0}
           <p>
             {#if shownList === "need"}
@@ -1096,14 +1132,15 @@
             </details>
           {/if}
         {/if}
+      </details>
       {/if}
 
       {#if countyNeeds.length > 0 && v.regionName}
-        <div class="counties">
-          <h3 class="band">
+        <details class="card section-fold" id="best-counties" open>
+          <summary><h2>
             Best counties in {v.regionName} {FORECAST_LIST_FOR[shownList]} —
             {MONTH_NAMES[v.month - 1]}
-          </h3>
+          </h2></summary>
           <p class="muted">
             From statewide county data already loaded. Ranked by how many of
             {shownList === "need" ? "your needs" : shownList === "seen" ? "the species you've seen" : "all species"}
@@ -1133,11 +1170,13 @@
               </li>
             {/each}
           </ol>
-        </div>
+        </details>
       {/if}
 
+      <details class="card section-fold" id="hotspots-in-use" open>
+      <summary><h2>Loaded hotspots in use ({v.analyzed.length})</h2></summary>
       <details class="analyzed">
-        <summary>Loaded hotspots in use ({v.analyzed.length})</summary>
+        <summary>Show the list</summary>
         <ul>
           {#each v.analyzed as h (h.locId)}
             <li>
@@ -1176,7 +1215,7 @@
           />
         </div>
       {/if}
-    </section>
+      </details>
   {/if}
 
   {#if data.location && (data.externalNear.length > 0 || externalUnloaded.length > 0)}
@@ -1536,13 +1575,13 @@
     color: var(--need-text);
   }
   .summary {
-    margin: 14px 0 8px;
+    margin: 0 0 8px;
   }
   .muted {
     color: var(--muted);
   }
   .yearform {
-    margin: 12px 0 16px;
+    margin: 0;
   }
   .yearlead {
     margin: 0 0 8px;
@@ -1604,11 +1643,6 @@
   .band {
     font-size: 0.92rem;
     margin: 16px 0 6px;
-  }
-  .counties {
-    margin-top: 18px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border);
   }
   .actions {
     display: flex;
@@ -1705,7 +1739,8 @@
   .analyzed {
     margin-top: 14px;
   }
-  summary {
+  .lown > summary,
+  .analyzed > summary {
     cursor: pointer;
     color: var(--accent);
     font-size: 0.9rem;

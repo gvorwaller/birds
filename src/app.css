@@ -109,3 +109,27 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 		animation: none !important;
 	}
 }
+
+/* Folding section cards (td-aae2f6, Forecast tabs): a <details class="card
+   section-fold" open> whose whole heading row is the 48px control, with the
+   same chevron as the species page's folds. */
+details.section-fold > summary {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 48px;
+	cursor: pointer;
+	list-style: none;
+}
+details.section-fold > summary::-webkit-details-marker { display: none; }
+details.section-fold > summary::after {
+	content: "▸";
+	flex-shrink: 0;
+	margin-left: auto;
+	padding-left: 12px;
+	color: var(--accent);
+	font-size: 1.1em;
+}
+details.section-fold[open] > summary::after { content: "▾"; }
+details.section-fold > summary h2 { margin: 0; }
+details.section-fold[open] > summary { margin-bottom: 10px; }

@@ -29,3 +29,28 @@ export function shouldEnhanceSectionLink(event: {
     !event.altKey
   );
 }
+
+/**
+ * Opens every closed <details> that holds `el`, including `el` itself, so a
+ * jump never lands on a folded section (td-aae2f6). Returns whether anything
+ * was opened.
+ */
+export function openEnclosingDetails(el: Element | null): boolean {
+  let opened = false;
+  for (let d = el?.closest("details") ?? null; d; d = d.parentElement?.closest("details") ?? null) {
+    if (!d.open) {
+      d.open = true;
+      opened = true;
+    }
+  }
+  return opened;
+}
+
+/** What to focus after a jump: a folding card's heading row, or the target itself. */
+export function sectionFocusTarget(el: HTMLElement): HTMLElement {
+  if (el.tagName === "DETAILS") {
+    const summary = el.querySelector<HTMLElement>(":scope > summary");
+    if (summary) return summary;
+  }
+  return el;
+}

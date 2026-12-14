@@ -242,6 +242,14 @@
 					<strong>"Where can I find this bird?"</strong> — and switching tabs
 					keeps your month and remembers each side's last place or species.
 				</p>
+				<p>
+					Every section on the Forecast tabs, including Hotspots &amp; data,
+					folds: tap its heading to hide it or show it again. The
+					<strong>On this page</strong> strip under each tab's introduction
+					jumps to a section, and opens it first if you folded it. Sections
+					start open each time you come to the page, except Adjusted source
+					values and Failed loads on Hotspots &amp; data, which start folded.
+				</p>
 				<h3>What can I see? (place + month)</h3>
 				<ul>
 					<li>
