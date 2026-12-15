@@ -419,7 +419,10 @@ export const actions: Actions = {
     const stale = staleAccount(locals, form);
     if (stale) return stale;
     const r = await saveEbirdLogin(locals.user!.id, form.get("ebird_username"), form.get("ebird_password"));
-    return r.ok ? { ok: true as const, message: r.message } : fail(r.status, { error: r.error });
+    // td-bc09b9: shown in the eBird account card, where the form is.
+    return r.ok
+      ? { ok: true as const, message: r.message, section: "login" as const }
+      : fail(r.status, { error: r.error, section: "login" as const });
   },
 
   reveal_api_key: async ({ locals, request }) => {

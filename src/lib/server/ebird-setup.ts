@@ -6,7 +6,15 @@
  */
 import { query } from '$lib/db';
 import { encryptSecret } from '$server/crypto';
-import { importLifeList, invalidateEbirdSession, parseLifeListCsv, partialImportNote } from '$server/ebird-account';
+import {
+	EbirdLoginError,
+	EbirdUpstreamError,
+	importLifeList,
+	invalidateEbirdSession,
+	parseLifeListCsv,
+	partialImportNote,
+	verifyEbirdCredentials
+} from '$server/ebird-account';
 import { enqueueJob } from '$server/jobs';
 import { dedupKeys } from '$server/job-policy';
 
@@ -26,17 +34,50 @@ export async function saveApiKey(userId: number, raw: unknown): Promise<SetupOut
 	return { ok: true, message: 'eBird API key saved (encrypted).' };
 }
 
+/**
+ * What to tell someone whose username and password eBird refused (td-bc09b9).
+ * Nothing was saved, so whatever was saved before still stands.
+ */
+export function rejectedSaveMessage(username: string, ebirdSays: string | null): string {
+	return [
+		'eBird did not accept that username and password, so they were not saved.',
+		ebirdSays ? `eBird says: “${ebirdSays}”` : null,
+		username.includes('@') ? 'That looks like an email address: eBird signs in with a username, not an email.' : null,
+		'Check them by signing in at ebird.org.'
+	]
+		.filter(Boolean)
+		.join(' ');
+}
+
 export async function saveEbirdLogin(userId: number, rawUser: unknown, rawPassword: unknown): Promise<SetupOutcome> {
 	const username = (typeof rawUser === 'string' ? rawUser : '').trim();
 	const password = typeof rawPassword === 'string' ? rawPassword : '';
 	if (!username || !password) return { ok: false, status: 400, error: 'Enter both the eBird username and password.' };
+	// Check them with eBird first (td-bc09b9): a mistyped pair used to save
+	// quietly and fail later in a background sync. A refusal saves nothing;
+	// eBird being unreachable is not the person's fault, so that saves anyway
+	// and the sync tries again.
+	let checked = true;
+	try {
+		await verifyEbirdCredentials(username, password);
+	} catch (err) { // stale-safe: a form save holds no job claim; only eBird's sign-in errors are handled, anything else rethrows
+		if (err instanceof EbirdLoginError && err.rejected)
+			return { ok: false, status: 400, error: rejectedSaveMessage(username, err.ebirdSays) };
+		if (!(err instanceof EbirdLoginError) && !(err instanceof EbirdUpstreamError)) throw err;
+		checked = false;
+	}
 	await ensureRow(userId);
 	await query(
 		`UPDATE user_ebird SET login_username_enc = $2, login_password_enc = $3, updated_at = NOW() WHERE user_id = $1`,
 		[userId, encryptSecret(username), encryptSecret(password)]
 	);
 	invalidateEbirdSession(userId);
-	return { ok: true, message: 'eBird account credentials saved (encrypted).' };
+	return {
+		ok: true,
+		message: checked
+			? 'eBird accepted your username and password. Saved (encrypted).'
+			: 'Saved (encrypted), but eBird’s sign-in could not be reached to check them just now; the life-list sync will try them.'
+	};
 }
 
 export async function queueLifeListSync(userId: number): Promise<SetupOutcome> {

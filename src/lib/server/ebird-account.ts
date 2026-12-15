@@ -27,10 +27,39 @@ const UA =
 	'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) birds.gaylon.photos personal life-list sync';
 
 export class EbirdLoginError extends Error {
-	constructor(message: string) {
+	/**
+	 * True only when eBird's sign-in answered "wrong username or password"
+	 * (td-bc09b9), as opposed to a sign-in flow the app no longer recognizes.
+	 * Saving credentials refuses a rejected pair; anything else is not the
+	 * person's fault and is saved for the sync to retry.
+	 */
+	readonly rejected: boolean;
+	/** eBird's own wording for the rejection, when its page had one. */
+	readonly ebirdSays: string | null;
+	constructor(message: string, opts: { rejected?: boolean; ebirdSays?: string | null } = {}) {
 		super(message);
 		this.name = 'EbirdLoginError';
+		this.rejected = opts.rejected ?? false;
+		this.ebirdSays = opts.ebirdSays ?? null;
 	}
+}
+
+/**
+ * The message eBird's sign-in page shows in its alert, e.g. "That username /
+ * password does not match our records." (td-bc09b9). Null when there is none.
+ */
+export function ebirdLoginAlert(html: string): string | null {
+	const m = html.match(/role=["']alert["'][^>]*>[\s\S]*?<(?:strong|p)\b[^>]*>\s*([^<]{3,200}?)\s*</i);
+	return m ? m[1].replace(/\s+/g, ' ').trim() : null;
+}
+
+/** The sync's error when eBird refuses the saved pair: what happened and where to fix it. */
+export function rejectedLoginMessage(ebirdSays: string | null): string {
+	return (
+		"eBird did not accept the saved username and password" +
+		(ebirdSays ? ` (eBird says: “${ebirdSays}”)` : '') +
+		'. Check them by signing in at ebird.org, then save them again in Settings → eBird account.'
+	);
 }
 
 interface StoredCookie {
@@ -308,8 +337,9 @@ async function casLogin(username: string, password: string): Promise<CookieJar> 
 	}
 	if (loginRes.status === 200 || loginRes.status === 401) {
 		const html = await readCountedText(loginRes);
-		if (/invalid|incorrect|name=["']password["']/i.test(html)) {
-			throw new EbirdLoginError('eBird rejected the username or password.');
+		if (/invalid|incorrect|does not match|name=["']password["']/i.test(html)) {
+			const ebirdSays = ebirdLoginAlert(html);
+			throw new EbirdLoginError(rejectedLoginMessage(ebirdSays), { rejected: true, ebirdSays });
 		}
 	}
 	if (loginRes.status >= 500 || loginRes.status === 429) {
@@ -319,6 +349,15 @@ async function casLogin(username: string, password: string): Promise<CookieJar> 
 		);
 	}
 	throw new EbirdLoginError(`Unexpected eBird login response (HTTP ${loginRes.status}).`);
+}
+
+/**
+ * Check a username and password with eBird's sign-in before they are saved
+ * (td-bc09b9). Throws EbirdLoginError (rejected: true when eBird said no) or
+ * EbirdUpstreamError; resolves when eBird signed in.
+ */
+export async function verifyEbirdCredentials(username: string, password: string): Promise<void> {
+	await casLogin(username, password);
 }
 
 /** Verify saved credentials authenticate, without importing anything. */

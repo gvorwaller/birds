@@ -64,6 +64,10 @@
 						site), or upload a CSV: on eBird, My eBird → Life List → <strong>Download (CSV)</strong>. eBird's
 						“Download my data” sends a .zip by email instead; unzip it and upload MyEBirdData.csv from inside.
 						Until your life list is in, every bird shows as one you need.
+						The eBird sign-in is your eBird <em>username</em> (the one you sign in to ebird.org with), not
+						your email address. Birds checks it with eBird when you save it: if eBird refuses it, nothing is
+						saved and you see eBird's own message. The “Forgot your eBird username or password?” links next
+						to the form open eBird's recovery pages.
 					</li>
 					<li>
 						<strong>Home area.</strong> Settings → Home location: search a place or tap the map. Home then shows

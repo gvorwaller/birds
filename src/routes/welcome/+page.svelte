@@ -6,6 +6,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import { jobsPoll } from '$lib/job-poll.svelte';
+	import { EBIRD_FORGOT_PASSWORD_URL, EBIRD_FORGOT_USERNAME_URL } from '$lib/ebird-links';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -98,7 +99,9 @@
 		{#if !lifeDone}
 			<p class="note">Until your life list is in, every bird shows as one you need.</p>
 		{/if}
-		<details open={!lifeDone && !syncing}>
+		<!-- td-bc09b9: stays open after eBird refuses a sign-in, so the form,
+		     what was typed and the Forgot links are still there to fix it. -->
+		<details open={(!lifeDone && !syncing) || !!msgFor(2)?.error}>
 			<summary>{lifeDone ? 'Bring it in again' : 'Two ways to bring it in'}</summary>
 			<!-- Two native disclosures (one open at a time where the browser
 			     supports name=; both usable where it doesn't, and with no JS):
@@ -113,7 +116,12 @@
 					<input type="hidden" name="accountId" value={data.accountId} />
 					<label><span>eBird username</span><input type="text" name="ebird_username" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required /></label>
 					<label><span>eBird password</span><input type="password" name="ebird_password" autocomplete="off" required /></label>
-					<button type="submit" disabled={busy === 'login'}>{busy === 'login' ? 'Saving…' : 'Save and sync my life list'}</button>
+					<p class="note">
+						Use the username you sign in to ebird.org with, not your email address. Birds checks them with eBird
+						before saving. Forgot your <a href={EBIRD_FORGOT_USERNAME_URL} target="_blank" rel="noopener">eBird username</a>
+						or <a href={EBIRD_FORGOT_PASSWORD_URL} target="_blank" rel="noopener">password</a>?
+					</p>
+					<button type="submit" disabled={busy === 'login'}>{busy === 'login' ? 'Checking with eBird…' : 'Save and sync my life list'}</button>
 				</form>
 				{#if data.loginSet && !syncing && data.syncError}
 					<form method="POST" action="?/sync_again#step-2" use:enhance={stepAction(2, 'again')}>

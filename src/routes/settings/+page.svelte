@@ -9,6 +9,7 @@
   import { invalidateAll } from "$app/navigation";
   import { page } from "$app/state";
   import { jobsPoll } from "$lib/job-poll.svelte";
+  import { EBIRD_FORGOT_PASSWORD_URL, EBIRD_FORGOT_USERNAME_URL } from "$lib/ebird-links";
   import type { ActionData, PageData } from "./$types";
   import { SCAN_INTERVAL_OPTIONS_MIN, scanIntervalLabel } from "$lib/need-alerts-policy";
 
@@ -195,6 +196,9 @@
     };
   }
 
+  // td-bc09b9: the eBird sign-in's result shows in its own card, by the form.
+  const loginResult = $derived(!!form && "section" in form && form.section === "login");
+
   function track(name: string, opts?: { reset?: boolean }) {
     return () => {
       busy = name;
@@ -225,10 +229,10 @@
     <p class="sub">{userTab ? "Account usage and user management" : "Appearance, life-list sharing, eBird credentials, Birds of the World, home location, and syncs"}</p>
   </header>
 
-  {#if form && "message" in form && form.message}
+  {#if form && "message" in form && form.message && !loginResult}
     <section class="card"><p class="ok">{form.message}</p></section>
   {/if}
-  {#if form && "error" in form && form.error}
+  {#if form && "error" in form && form.error && !loginResult}
     <section class="card"><p class="err" role="alert">{form.error}</p></section>
   {/if}
   <!-- td-4acf1a (CODEX1 code #12): with JavaScript off, a link made by a
@@ -425,8 +429,11 @@
         placeholder={data.ebird.login_set
           ? "username (enter to replace)"
           : "eBird username"}
+        aria-label="eBird username"
         autocomplete="off"
         autocapitalize="none"
+        autocorrect="off"
+        spellcheck="false"
       />
       <input
         type="password"
@@ -434,11 +441,24 @@
         placeholder={data.ebird.login_set
           ? "password (enter to replace)"
           : "eBird password"}
+        aria-label="eBird password"
         autocomplete="off"
       />
-      <button type="submit" disabled={busy === "login"}>Save credentials</button
+      <button type="submit" disabled={busy === "login"}
+        >{busy === "login" ? "Checking with eBird…" : "Save credentials"}</button
       >
     </form>
+    {#if loginResult && form && "error" in form && form.error}
+      <p class="err" role="alert">{form.error}</p>
+    {:else if loginResult && form && "message" in form && form.message}
+      <p class="ok" role="status">{form.message}</p>
+    {/if}
+    <p class="muted login-hint">
+      Use the username you sign in to ebird.org with, not your email address.
+      Birds checks them with eBird before saving. Forgot your
+      <a href={EBIRD_FORGOT_USERNAME_URL} target="_blank" rel="noopener">eBird username</a>
+      or <a href={EBIRD_FORGOT_PASSWORD_URL} target="_blank" rel="noopener">password</a>?
+    </p>
     <div class="syncrow">
       <form
         method="POST"

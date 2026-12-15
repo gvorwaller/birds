@@ -18,7 +18,7 @@ vi.mock("$server/crypto", () => ({
   encryptSecret: (v: string) => `enc-${v}`,
 }));
 
-const { testEbirdLogin, syncLifeListFromEbird, EbirdLoginError, EbirdUpstreamError, CookieJar, fetchAuthenticatedEbird, invalidateEbirdSession } =
+const { testEbirdLogin, syncLifeListFromEbird, EbirdLoginError, EbirdUpstreamError, CookieJar, fetchAuthenticatedEbird, invalidateEbirdSession, ebirdLoginAlert } =
   await import("./ebird-account");
 
 const CAS_FORM_HTML = `<form><input type="hidden" name="execution" value="e1s1" /></form>`;
@@ -107,7 +107,37 @@ describe("casLogin classification (via testEbirdLogin)", () => {
 
   it("a missing login form on a 200 page stays EbirdLoginError (auth-flow invalidation)", async () => {
     fetchQueue = [html("<h1>totally new page</h1>")];
-    await expect(testEbirdLogin(1)).rejects.toBeInstanceOf(EbirdLoginError);
+    const err = await testEbirdLogin(1).catch((e) => e);
+    expect(err).toBeInstanceOf(EbirdLoginError);
+    // Not the person's username or password: a save would not be refused.
+    expect((err as InstanceType<typeof EbirdLoginError>).rejected).toBe(false);
+  });
+
+  it("eBird's refusal is marked rejected and keeps eBird's own words (td-bc09b9)", async () => {
+    // The 401 page eBird returned for a made-up account on 2026-12-14.
+    fetchQueue = [
+      html(CAS_FORM_HTML),
+      html(
+        `<div id="alert-badlogin" class="Message u-stack-lg"\n role="alert"><div class="Message-content">` +
+          `<p class="u-stack-sm"><strong>That username / password does not match our records.</strong></p></div></div>` +
+          `<input name="password" type="password" />`,
+        401,
+      ),
+    ];
+    const err = (await testEbirdLogin(1).catch((e) => e)) as InstanceType<typeof EbirdLoginError>;
+    expect(err).toBeInstanceOf(EbirdLoginError);
+    expect(err.rejected).toBe(true);
+    expect(err.ebirdSays).toBe("That username / password does not match our records.");
+    expect(err.message).toBe(
+      "eBird did not accept the saved username and password (eBird says: “That username / password does not match our records.”). Check them by signing in at ebird.org, then save them again in Settings → eBird account.",
+    );
+  });
+});
+
+describe("ebirdLoginAlert (td-bc09b9)", () => {
+  it("reads the alert's first line, and nothing from a page without one", () => {
+    expect(ebirdLoginAlert(`<div role='alert'>\n  <p>  Too many   attempts. </p></div>`)).toBe("Too many attempts.");
+    expect(ebirdLoginAlert(`<form><input name="username"></form>`)).toBeNull();
   });
 });
 
