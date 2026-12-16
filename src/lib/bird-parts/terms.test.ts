@@ -92,6 +92,7 @@ describe("part terms (td-e4c6dd)", () => {
       "gular-skin": "gular pouch", toes: "totipalmate", "nostril-tubes": "naricorns", "nasal-tufts": "nasal tufts",
       "nape-patch": "nape patch", gorget: "gorget", "post-ocular-spot": "postocular spot", comb: "eye-comb", ruff: "ruff", crest: "topknot",
       "ear-tufts": "ear tufts", "neck-patch": "neck patch", "neck-ring": "neck ring",
+      rump: "rump", nape: "nape", flanks: "flanks", mantle: "mantle",
     };
     expect(Object.keys(sample).sort()).toEqual([...new Set(TERMS.map((t) => t.part))].sort());
     for (const t of TERMS) {
@@ -177,8 +178,30 @@ describe("part terms (td-e4c6dd)", () => {
 
   it("never links the everyday parts the owner left out", () => {
     const text =
-      "The crown, nape, mantle, back, rump, flanks, sides, breast, belly, throat, chin, cheek, bill, tail, wing, wingtip, legs and vent are plain; scan the crown of the tree.";
+      "The crown, back, sides, breast, belly, throat, chin, cheek, bill, tail, wing, wingtip, legs and vent are plain; scan the crown of the tree.";
     for (const own of DIAGRAM_ORDER) expect(links(text, own)).toEqual([]);
+  });
+
+  it("links the plain words rump, nape, flanks and mantle (td-73468a)", () => {
+    // The owner's example: the Yellow-rumped Warbler's Description. The bird's name never links (hyphen-joined).
+    expect(links("the yellow rump (as suggested by its name) is present in all subspecies and thus characterizes the yellow-rumped warbler")).toEqual([
+      "rump→songbird-rump",
+    ]);
+    expect(links("conspicuous yellow patches on the crown, flank, and rump")).toEqual(["flank→songbird-flanks", "rump→songbird-rump"]);
+    // Phrases from Description sections and Similar species notes in the test snapshot.
+    expect(links("The mantle, back, and rump is light greyish brown")).toEqual(["mantle→songbird-back", "rump→songbird-rump"]);
+    expect(links("The nape and upper back are black")).toEqual(["nape→songbird-nape"]);
+    expect(links("their belly and flanks are plain olive-brown")).toEqual(["flanks→songbird-flanks"]);
+    expect(links("Rumps and napes")).toEqual(["Rumps→songbird-rump", "napes→songbird-nape"]);
+    // Gulls: the mantle is the gray upperparts, and the drawing calls the flanks the sides.
+    expect(links("paler grey mantle and gray flanks", "gull")).toEqual(["mantle→gull-mantle", "flanks→gull-sides"]);
+    // Drawings without a nape or flanks open the songbird's.
+    expect(links("plumes from the nape", "heron")).toEqual(["nape→songbird-nape"]);
+    expect(links("barred flanks", "raptor")).toEqual(["flanks→songbird-flanks"]);
+    expect(links("white rump", "pigeon")).toEqual(["rump→pigeon-rump"]);
+    expect(links("purple-bronze mantle", "pigeon")).toEqual(["mantle→pigeon-back"]);
+    // Hyphen-joined and longer words stay plain: "flanked", "mantled", "red-naped", "rumped".
+    expect(links("Yellow-rumped, Red-naped, Mantled Howler, flanked by")).toEqual([]);
   });
 
   it("links mirrors only on gull-group pages", () => {
@@ -264,13 +287,14 @@ describe("part terms (td-e4c6dd)", () => {
     expect(links("breeding birds have a rufous neck with buff horns", "grebe")).toEqual(["horns→grebe-ear-tufts"]);
     expect(links("in summer show golden ear fans, not a red neck", "grebe")).toEqual(["ear fans→grebe-ear-tufts"]);
     // The same words on other birds' pages are other marks: an owl's ear tufts, a warbler's necklace, a partridge's
-    // gorget, a cowbird's ruff, the Comb Duck, a tit's nape patch, a parrot's toes, a sparrow's postocular stripe.
+    // gorget, a cowbird's ruff, the Comb Duck, a parrot's toes, a sparrow's postocular stripe.
     expect(links("close-set ear tufts, and yellow-orange eyes", "raptor")).toEqual([]);
     expect(links("plain yellow below with no dark necklace", "songbird")).toEqual([]);
     expect(links("examine throat coloration and gorget intensity", "gamebird")).toEqual([]);
     expect(links("can raise a thick neck ruff", "songbird")).toEqual([]);
     expect(links("Comb Duck is smaller", "duck")).toEqual([]);
-    expect(links("a black cap with a white nape patch", "songbird")).toEqual([]);
+    // A tit's nape patch is on its nape, so the plain word still links (td-73468a).
+    expect(links("a black cap with a white nape patch", "songbird")).toEqual(["nape→songbird-nape"]);
     expect(links("The legs are dark-brown, with zygodactyl toes", "songbird")).toEqual([]);
     expect(links("a white postocular stripe", "songbird")).toEqual([]);
     expect(links("the Topknot Pigeon with its bushy crest", "songbird")).toEqual([]);

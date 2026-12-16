@@ -1,8 +1,9 @@
 /**
  * Links technical bird-part words in species-page text to the part on Parts of a Bird (td-e4c6dd,
- * plan: docs/2026-10-16-part-term-links-plan-CC.md). Owner decisions: technical terms only (never
- * crown, back, breast, wing…); a part the bird's own drawing lacks links to a drawing that has it;
- * each part is linked at its first mention per note or per Description section.
+ * plan: docs/2026-10-16-part-term-links-plan-CC.md). Owner decisions: technical terms, plus the plain
+ * words rump, nape, flanks and mantle (td-73468a); never crown, back, breast, wing…; a part the bird's
+ * own drawing lacks links to a drawing that has it; each part is linked at its first mention per note
+ * or per Description section.
  *
  * Kept free of the drawings (index.ts pulls in every geometry file): each term lists the drawings
  * that have its part, and bird-parts.test.ts checks those lists against the real glossaries.
@@ -234,6 +235,19 @@ export const TERMS: PartTerm[] = [
   // ring. A pheasant's "neck ring" and other birds' neck patches are other marks, so each links only on its own pages.
   { part: "neck-patch", forms: ["neck[- ]patch(?:es)?"], drawnIn: ["pigeon"], onlyFor: ["pigeon"] },
   { part: "neck-ring", forms: ["neck[- ]?rings?"], drawnIn: ["parrot"], onlyFor: ["parrot"] },
+  // Plain words the owner chose to link (td-73468a), after "nape patch" so the longer phrase wins on woodpecker pages.
+  // Crown, back, breast, belly, throat, bill, tail, wing and legs stay unlinked: they often mean something else.
+  { part: "rump", forms: ["rumps?"], drawnIn: ALL },
+  { part: "nape", forms: ["napes?"], drawnIn: ALL.filter((d) => d !== "heron") },
+  // The gull's underparts call them sides. The raptor's and heron's drawings have no flanks.
+  { part: "flanks", forms: ["flanks?"], drawnIn: ALL.filter((d) => !["gull", "raptor", "heron"].includes(d)), sameAs: { gull: "sides" } },
+  // Strictly the upper back, which every other drawing shows as its back; in gull identification the gray upperparts.
+  {
+    part: "mantle",
+    forms: ["mantles?"],
+    drawnIn: ["gull"],
+    sameAs: Object.fromEntries(ALL.filter((d) => d !== "gull").map((d) => [d, "back"])),
+  },
   // The tail feathers: every drawing but the songbird's (and the grebe's, which has almost no tail) draws them as the tail.
   {
     part: "rectrices",
@@ -247,7 +261,15 @@ export const TERMS: PartTerm[] = [
  * Whole words only: never part of a longer word or a hyphenated one ("White-browed", "eye-ringed").
  * The end is a lookahead; the start is checked by hand (no lookbehind, for older Safari).
  */
-const TERM_RE = new RegExp(`(?:${TERMS.map((t, i) => `(?<t${i}>${t.forms.join("|")})`).join("|")})(?![\\p{L}\\p{N}_-])`, "giu");
+function termRegExp(own: DiagramId): RegExp {
+  const groups = TERMS.flatMap((t, i) => (t.onlyFor && !t.onlyFor.includes(own) ? [] : [`(?<t${i}>${t.forms.join("|")})`]));
+  return new RegExp(`(?:${groups.join("|")})(?![\\p{L}\\p{N}_-])`, "giu");
+}
+/**
+ * One pattern per drawing, leaving out the terms scoped to other birds, so a shorter word still links inside their
+ * phrase: "nape" in a tit's "nape patch" (td-73468a).
+ */
+const TERM_RES = new Map(DIAGRAM_ORDER.map((d) => [d, termRegExp(d)]));
 const WORD_CHAR = /[\p{L}\p{N}_-]/u;
 
 /** The bird's own drawing if it has the part (under its own id or another), else the first drawing that does. */
@@ -265,6 +287,7 @@ export type PartTermSegment = { text: string; diagram?: undefined; part?: undefi
  */
 export function linkPartTerms(blocks: string[], own: DiagramId): PartTermSegment[][] {
   const seen = new Set<string>();
+  const TERM_RE = TERM_RES.get(own)!;
   return blocks.map((text) => {
     const out: PartTermSegment[] = [];
     let last = 0;
@@ -276,7 +299,7 @@ export function linkPartTerms(blocks: string[], own: DiagramId): PartTermSegment
       }
       const key = Object.keys(m.groups!).find((k) => m!.groups![k] !== undefined)!;
       const term = TERMS[Number(key.slice(1))];
-      if ((term.onlyFor && !term.onlyFor.includes(own)) || seen.has(term.part)) continue;
+      if (seen.has(term.part)) continue;
       seen.add(term.part);
       if (m.index > last) out.push({ text: text.slice(last, m.index) });
       out.push({ text: m[0], ...partTarget(term, own) });
