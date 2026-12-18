@@ -1,6 +1,7 @@
 <script lang="ts">
   import FieldGuideTabs from "$components/FieldGuideTabs.svelte";
   import GuideSpeciesRow from "$components/GuideSpeciesRow.svelte";
+  import { ebirdMapHref } from "$lib/ebird-map";
   import { page } from "$app/state";
   import { browser } from "$app/environment";
   import { navigationAction } from "$lib/navigation-context.svelte";
@@ -443,6 +444,14 @@
           </p>
         {/if}
         {#if data.location && coverage}<p class="coverage" role="status">{coverage.text}{#if coverage.status === "unavailable"} <a href="/forecast/data">Load an area in Hotspots &amp; data</a> to search here.{/if}</p>{/if}
+        {#if data.location?.ebirdMapBox && data.results.length > 0}
+          <!-- td-f5b8a3: we keep eBird's monthly totals, never single checklists. -->
+          <p class="coverage map-note">
+            For dates and checklists, each species' “Sightings on eBird's map”
+            opens eBird's map of this place with every year shown; its points
+            open the checklists.
+          </p>
+        {/if}
         {#if data.tags.length > 0}
           <div class="active-filters">
             <span class="muted af-label">Match all selected tags:</span>
@@ -620,6 +629,8 @@
             selectedTags={selected}
             interest={data.interests?.includes(r.species_code) ?? false}
             viewed={data.viewed[r.species_code]}
+            mapHref={ebirdMapHref(r.species_code, data.location?.ebirdMapBox ?? null)}
+            placeLabel={data.location?.label ?? ""}
           />
         {/each}
       </section>

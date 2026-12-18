@@ -35,6 +35,7 @@ import {
 } from "$server/observations";
 import { verifiedHotspotLocIds } from "$server/hotspots";
 import { stateForPoint, type PlaceState } from "$server/place-state";
+import { homeMapArea } from "$server/ebird-map-box";
 import { pickSpeciesTeaserState } from "$server/forecast";
 import { streamed } from "$lib/streamed";
 import { parseBackDays, SPECIES_DEFAULT_BACK_DAYS } from "$lib/time-windows";
@@ -388,6 +389,16 @@ export const load: PageServerLoad = async ({ locals, params, url, request, depen
     distKm,
     backDays,
     nearestKm: nearestControls.value.nearestKm,
+    // td-f5b8a3: eBird's map of every year's sightings around the saved home,
+    // beside Nearest's recent reports. Saved data only; null without a home.
+    nearestMapArea: home
+      ? await homeMapArea(home, nearestControls.value.nearestKm, (lat, lon) =>
+          stateForPoint(lat, lon, SPECIES_DEFAULT_DIST_KM),
+        ).catch((err) => {
+          console.error("[species] eBird map area:", err);
+          return null;
+        })
+      : null,
     alertReports: storedAlertReports(
       alertRows.rows.map((row) => ({
         sentAt: new Date(row.sent_at).toISOString(),

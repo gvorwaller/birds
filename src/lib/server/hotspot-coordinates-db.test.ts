@@ -430,6 +430,10 @@ describe.skipIf(!dbUp)("durable hotspot coordinates (td-c2f2b2)", () => {
     it("keeps each hotspot's state from the list; an odd code or none is unknown; a later answer without one keeps it (td-84291f)", async () => {
       const [h1, h2, h3] = [newId(), newId(), newId()];
       const state = `ZZ-${tag.slice(0, 3)}`;
+      const county = `${state}-Q1`;
+      const s2 = async (loc: string) =>
+        (await query<{ s: string | null }>("SELECT subnational2_code AS s FROM ebird_locations WHERE loc_id = $1", [loc]))
+          .rows[0]?.s;
       const s1 = async (loc: string) =>
         (await query<{ s: string | null }>("SELECT subnational1_code AS s FROM ebird_locations WHERE loc_id = $1", [loc]))
           .rows[0]?.s;
@@ -438,32 +442,40 @@ describe.skipIf(!dbUp)("durable hotspot coordinates (td-c2f2b2)", () => {
         catalogUnits: async () => [{ code: C("ST"), level: "country" }],
         fetchCatalog: async () => ({
           data: [
-            { locId: h1, locName: "State one", lat: 41, lng: 42, subnational1Code: state },
-            { locId: h2, locName: "State odd", lat: 43, lng: 44, subnational1Code: "not a code" },
-            { locId: h3, locName: "State none", lat: 45, lng: 46 },
+            { locId: h1, locName: "State one", lat: 41, lng: 42, subnational1Code: state, subnational2Code: county },
+            // An odd state; a county outside the row's state is unknown too (td-f5b8a3).
+            { locId: h2, locName: "State odd", lat: 43, lng: 44, subnational1Code: "not a code", subnational2Code: "ZZ-OTH-1" },
+            { locId: h3, locName: "State none", lat: 45, lng: 46, subnational1Code: state, subnational2Code: "ZZ-OTH-1" },
           ],
           startedAt: new Date(),
         }),
       });
       expect(result).toMatchObject({ outcome: "complete", catalogUnits: 1, catalogHotspots: 3 });
-      expect([await s1(h1), await s1(h2), await s1(h3)]).toEqual([state, null, null]);
-      const unit = await query<{ with_states: boolean }>(
-        "SELECT with_states FROM hotspot_catalog WHERE region_code = $1",
+      expect([await s1(h1), await s1(h2), await s1(h3)]).toEqual([state, null, state]);
+      // h2: an odd state, so any county is accepted only by its own shape;
+      // h3: the county is not in the row's state.
+      expect([await s2(h1), await s2(h2), await s2(h3)]).toEqual([county, "ZZ-OTH-1", null]);
+      const unit = await query<{ with_states: boolean; with_counties: boolean }>(
+        "SELECT with_states, with_counties FROM hotspot_catalog WHERE region_code = $1",
         [C("ST")],
       );
-      expect(unit.rows[0].with_states).toBe(true);
+      expect(unit.rows[0]).toEqual({ with_states: true, with_counties: true });
       // Hotspot info may leave the state out: the newer answer keeps the known one.
       await upsertLocationCoordinates([{ locId: h1, locName: "State one", lat: 41.5, lng: 42 }], "official", new Date());
       expect(await row(h1)).toMatchObject({ lat: 41.5 });
       expect(await s1(h1)).toBe(state);
+      expect(await s2(h1)).toBe(county);
       // An observation never writes a state.
-      await upsertLocationCoordinates([{ locId: h3, locName: "Seen", lat: 45, lng: 46, subnational1Code: state }], "observation", null);
-      expect(await s1(h3)).toBeNull();
+      await upsertLocationCoordinates([{ locId: h2, locName: "Seen", lat: 43, lng: 44, subnational1Code: state, subnational2Code: county }], "observation", null);
+      expect(await s1(h2)).toBeNull();
+      expect(await s2(h2)).toBe("ZZ-OTH-1");
       // The status counts hotspots that have their state.
-      expect((await hotspotCoordinateStatus()).withState).toBeGreaterThanOrEqual(1);
+      const status = await hotspotCoordinateStatus();
+      expect(status.withState).toBeGreaterThanOrEqual(1);
+      expect(status.withCounty).toBeGreaterThanOrEqual(1);
     });
 
-    it("a unit stored before states were kept is due again, a fresh one with states is not (td-84291f)", async () => {
+    it("a unit stored before states or counties were kept is due again, a fresh one with both is not (td-84291f, td-f5b8a3)", async () => {
       const country = (
         await query<{ code: string }>(
           `SELECT c.code FROM regions c
@@ -480,6 +492,8 @@ describe.skipIf(!dbUp)("durable hotspot coordinates (td-c2f2b2)", () => {
         );
         expect((await catalogUnitsDue()).map((u) => u.code)).toContain(country);
         await query("UPDATE hotspot_catalog SET with_states = true WHERE region_code = $1", [country]);
+        expect((await catalogUnitsDue()).map((u) => u.code)).toContain(country);
+        await query("UPDATE hotspot_catalog SET with_counties = true WHERE region_code = $1", [country]);
         expect((await catalogUnitsDue()).map((u) => u.code)).not.toContain(country);
       } finally {
         await query("DELETE FROM hotspot_catalog WHERE region_code = $1 AND hotspots = 5", [country]);

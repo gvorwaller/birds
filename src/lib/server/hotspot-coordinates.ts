@@ -34,6 +34,9 @@ export interface CoordinateRow {
   /** The hotspot's state as eBird names it ('US-FL'); official rows only
    * (td-84291f). Anything else is stored as unknown (stateCode). */
   subnational1Code?: string | null;
+  /** The hotspot's county ('US-FL-073'), official rows only (td-f5b8a3).
+   * NULL for a hotspot eBird files with no county (countyCode). */
+  subnational2Code?: string | null;
 }
 
 const STATE_CODE = /^[A-Z]{2}-[A-Z0-9]{1,3}$/;
@@ -43,7 +46,15 @@ export function stateCode(code: unknown): string | null {
   return typeof code === "string" && STATE_CODE.test(code) ? code : null;
 }
 
-/** Rows per statement: 6 arrays (6 parameters), well under the 65,535-parameter limit. */
+const COUNTY_CODE = /^[A-Z]{2}-[A-Z0-9]{1,3}-[A-Z0-9]{1,6}$/;
+/** A county code ebird_locations accepts (0110's CHECK) that lies in the
+ * row's state when the state is known, else null. */
+export function countyCode(code: unknown, state: string | null): string | null {
+  if (typeof code !== "string" || !COUNTY_CODE.test(code)) return null;
+  return state == null || code.startsWith(`${state}-`) ? code : null;
+}
+
+/** Rows per statement: 7 arrays (7 parameters), well under the 65,535-parameter limit. */
 export const COORDINATE_CHUNK = 2_000;
 
 /**
@@ -86,15 +97,17 @@ const OFFICIAL_SQL = `
     SELECT loc_id, loc_name, lat, lng, coord_source
       FROM ebird_locations WHERE loc_id = ANY($1::text[])
   ), up AS (
-    INSERT INTO ebird_locations AS e (loc_id, loc_name, lat, lng, coord_source, coord_fetched_at, subnational1_code)
-    SELECT t.loc_id, t.loc_name, t.lat, t.lng, 'official', t.fetched_at, t.s1
-      FROM unnest($1::text[], $2::text[], $3::float8[], $4::float8[], $5::timestamptz[], $6::text[])
-           AS t(loc_id, loc_name, lat, lng, fetched_at, s1)
+    INSERT INTO ebird_locations AS e (loc_id, loc_name, lat, lng, coord_source, coord_fetched_at, subnational1_code, subnational2_code)
+    SELECT t.loc_id, t.loc_name, t.lat, t.lng, 'official', t.fetched_at, t.s1, t.s2
+      FROM unnest($1::text[], $2::text[], $3::float8[], $4::float8[], $5::timestamptz[], $6::text[], $7::text[])
+           AS t(loc_id, loc_name, lat, lng, fetched_at, s1, s2)
     ON CONFLICT (loc_id) DO UPDATE
        SET loc_name = EXCLUDED.loc_name, lat = EXCLUDED.lat, lng = EXCLUDED.lng,
            coord_source = 'official', coord_fetched_at = EXCLUDED.coord_fetched_at,
-           -- A response without a state (hotspot info may omit it) keeps the known one.
+           -- A response without a state or county (hotspot info may omit
+           -- them) keeps the known one.
            subnational1_code = COALESCE(EXCLUDED.subnational1_code, e.subnational1_code),
+           subnational2_code = COALESCE(EXCLUDED.subnational2_code, e.subnational2_code),
            last_seen_at = CASE
              WHEN (e.loc_name, e.lat, e.lng, e.coord_source)
                   IS DISTINCT FROM (EXCLUDED.loc_name, EXCLUDED.lat, EXCLUDED.lng, 'official')
@@ -169,6 +182,7 @@ export async function upsertLocationCoordinates(
       params.push(
         chunk.map(([, r]) => (r.fetchedAt ?? startedAt!).toISOString()),
         chunk.map(([, r]) => stateCode(r.subnational1Code)),
+        chunk.map(([, r]) => countyCode(r.subnational2Code, stateCode(r.subnational1Code))),
       );
     const sql = source === "official" ? OFFICIAL_SQL : OBSERVATION_SQL;
     const r = heldClaim()

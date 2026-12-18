@@ -26,6 +26,7 @@
   import { isHotspotLocId } from "$lib/loc-id";
   import { navigating, page } from "$app/state";
   import { similarScopeHref } from "$lib/species-context";
+  import { ebirdMapHref } from "$lib/ebird-map";
   import { windowPhrase } from "$lib/time-windows";
   import { enhance } from "$app/forms";
   import { replaceState } from "$app/navigation";
@@ -438,6 +439,10 @@
   // Every species, seen or not (td-27e137): an out-of-season or out-of-range
   // sighting of a bird already on the list is researched the same way.
   const hasNearestReports = $derived(data.hasApiKey && data.hasHome);
+  // td-f5b8a3: every year's sightings around home, on eBird's own map.
+  const nearestMapHref = $derived(
+    ebirdMapHref(data.taxon.species_code, data.nearestMapArea?.box ?? null),
+  );
   const hasAbout = $derived(data.taxon.category === "species");
   const tagGroups = $derived(groupTags(en?.tags ?? []));
   const aiGeneratedOn = $derived(
@@ -1110,6 +1115,16 @@
         {data.nearestKm === "any" ? " at any distance" : ` within ${formatDistance(Number(data.nearestKm), distanceUnit)}`} from saved home. A finite distance is a result filter, not complete
         area coverage.
       </p>
+      {#if nearestMapHref && data.nearestMapArea}
+        <p class="muted map-all-years">
+          For older sightings and their checklists:
+          <a href={nearestMapHref} target="_blank" rel="noopener"
+            >Every year {data.nearestMapArea.kind === "state"
+              ? `in ${data.nearestMapArea.name}`
+              : `within ${formatDistance(data.nearestMapArea.km, distanceUnit)} of home`} on eBird's map ↗</a
+          >
+        </p>
+      {/if}
       {#if !data.wantNearest || data.nearest == null}
         <p class="muted">
           How far away is the closest current report in the selected window and distance?
@@ -1947,6 +1962,14 @@
     color: var(--accent);
     font-weight: 700;
     text-decoration: none;
+  }
+  .map-all-years {
+    margin: 10px 0 0;
+  }
+  .map-all-years a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 48px;
   }
   .nearest-controls {
     display: flex;

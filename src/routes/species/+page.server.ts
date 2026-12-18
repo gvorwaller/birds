@@ -24,6 +24,7 @@ import {
   parseGuideLocation,
 } from "$lib/guide-location";
 import { comparePlaceChoices } from "$lib/place-filter";
+import { guideMapBox } from "$server/ebird-map-box";
 
 /**
  * Field guide (plan Phase 3): read-only search over the enriched species
@@ -65,6 +66,14 @@ export const load: PageServerLoad = async ({ locals, url, depends }) => {
   const region = location?.ancestry.region ?? "";
   const county = location?.ancestry.county ?? "";
   const hotspot = location?.ancestry.hotspot ?? "";
+  // td-f5b8a3: the box eBird's species map opens on for this place (saved
+  // data only). A failure only drops the links.
+  const ebirdMapBoxP = location
+    ? guideMapBox(location).catch((err) => {
+        console.error("[guide] eBird map box:", err);
+        return null;
+      })
+    : Promise.resolve(null);
   const taxonomy = await taxonomySummary();
   const family = url.searchParams.get('family') ?? '';
   if (family && !taxonomy.families.some(f => f.code === family)) error(400, 'Choose a recognized bird family.');
@@ -150,6 +159,7 @@ export const load: PageServerLoad = async ({ locals, url, depends }) => {
           beginYear: location.beginYear,
           endYear: location.endYear,
           map: location.map,
+          ebirdMapBox: await ebirdMapBoxP,
         }
       : null,
     results,

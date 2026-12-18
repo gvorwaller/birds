@@ -18,7 +18,9 @@
    *      conservation status, tags and the short field note;
    *   5. the stable `guide-species-{code}` row target and the complete return URL
    *      (the caller supplies `href`, already carrying the source query).
-   * Photo credit sits directly below the row. A missing or failed thumbnail is
+   * Photo credit sits directly below the row; below it, on a list filtered
+   * to a place, the link to eBird's map of the species there (td-f5b8a3),
+   * outside the row's own link. A missing or failed thumbnail is
    * labelled, never an empty broken image, and never removes the row.
    */
   let {
@@ -28,6 +30,8 @@
     selectedTags,
     interest = false,
     viewed,
+    mapHref = null,
+    placeLabel = "",
   }: {
     row: GuideResult;
     href: string;
@@ -37,6 +41,10 @@
     interest?: boolean;
     /** The SIGNED-IN account's own viewing history. */
     viewed?: SpeciesView;
+    /** eBird's map of this species on the list's place, all years. */
+    mapHref?: string | null;
+    /** The list's place, for the map link's accessible name. */
+    placeLabel?: string;
   } = $props();
 
   // A failed thumbnail is remembered by URL, so a different photo is tried afresh.
@@ -145,6 +153,17 @@
       {:else}{row.photo.licenseCode}{/if}
     </p>
   {/if}
+  {#if mapHref}
+    <p class="map-link">
+      <a
+        href={mapHref}
+        target="_blank"
+        rel="noopener"
+        aria-label={`${row.com_name} sightings on eBird's map${placeLabel ? `, ${placeLabel}` : ""}, all years (opens eBird)`}
+        >Sightings on eBird's map ↗</a
+      >
+    </p>
+  {/if}
 </article>
 
 <style>
@@ -204,6 +223,16 @@
     overflow-wrap: anywhere;
   }
   .photo-credit a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 48px;
+  }
+  .map-link {
+    margin: 0;
+    padding: 0 16px 4px;
+    font-size: 0.89rem;
+  }
+  .map-link a {
     display: inline-flex;
     align-items: center;
     min-height: 48px;

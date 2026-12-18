@@ -1048,6 +1048,18 @@
 						the URL and survive opening a species and returning to the results.
 					</li>
 					<li>
+						<strong>Sightings on eBird's map</strong> — with a place chosen, each
+						species has a <strong>Sightings on eBird's map ↗</strong> link. The app
+						keeps eBird's monthly totals for a place, not the individual
+						checklists, so this opens eBird's own map of that species there with
+						every year shown; tap a point on eBird's map to see its sightings and
+						checklists. A hotspot opens on the area around it, a state or country
+						on its whole area, a searched place on its search circle, and a county
+						on the area its hotspots cover (on the whole state until the app has
+						learned which hotspots are in that county). A hotspot whose location
+						the app doesn't know has no link.
+					</li>
+					<li>
 						<strong>Filter by map and radius</strong> — under Place, choose
 						<strong>Choose on map</strong>, search for a place or tap the map, type a
 						radius from 1 to 200 miles and choose <strong>Use this point</strong>, then
@@ -1366,6 +1378,10 @@
 						life list — useful when you've seen a bird out of season or out of its
 						usual range and want to know where else it is being reported.
 						Results show distance, location, date, source, and a checklist link when available.
+						Below the controls, <strong>Every year … on eBird's map ↗</strong> opens
+						eBird's map of the bird around your home with all years shown, for
+						sightings older than the window: within the chosen distance, or with
+						any distance, your home state.
 					</li>
 					<li>
 						<strong>How the lookup works.</strong> eBird's own nearest-report
