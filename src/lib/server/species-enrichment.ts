@@ -1585,7 +1585,16 @@ export interface SimilarSpeciesRow {
 		height: number | null;
 	} | null;
 	seen: boolean;
+	/** Recorded in the page's state (td-84291f): present in its eBird data
+	 * (species_region_membership). Null when no state was asked for. */
+	recorded: boolean | null;
+	/** Recorded, but never above RARE_PEAK of the state's checklists in any
+	 * month (its state-level monthly frequency). */
+	rare: boolean;
 }
+
+/** "Rare in <state>": never above 0.1% of checklists in any month. */
+export const RARE_PEAK = 0.001;
 
 /** An iNat confusion partner with no eBird mapping — surfaced, never dropped
  * (binding decision 2). */
@@ -2156,7 +2165,13 @@ export async function reconcileSimilarState(
  * (GROK G5: unresolved-only and no_mapping species must keep their
  * explanatory card; a missing enrichment row maps to 'pending').
  */
-export async function getSimilarSpecies(code: string, userId: number): Promise<SimilarSpeciesResult> {
+export async function getSimilarSpecies(
+	code: string,
+	userId: number,
+	/** A state with loaded eBird data (place-state.ts): each partner then says
+	 * whether it is recorded there, and whether only rarely. */
+	regionCode: string | null = null
+): Promise<SimilarSpeciesResult> {
 	const [statusRes, rowsRes] = await Promise.all([
 		query<{ inat_similar_status: string | null }>(
 			`SELECT inat_similar_status FROM species_enrichment WHERE species_code = $1`,
@@ -2180,6 +2195,8 @@ export async function getSimilarSpecies(code: string, userId: number): Promise<S
 			license_url: string | null;
 			width: number | null;
 			height: number | null;
+			recorded: boolean | null;
+			peak: number | null;
 		}>(
 			`SELECT d.resolved_code, d.inat_sci_name, d.inat_com_name, d.misid_count, d.unresolved,
 			        tc.com_name, tc.sci_name,
@@ -2187,7 +2204,16 @@ export async function getSimilarSpecies(code: string, userId: number): Promise<S
 			        sim.note,
 			        sm.thumbnail_url, sm.source_url, sm.creator,
 			        sm.license_code, sm.license_url, sm.width, sm.height,
-			        ${inScopeSql('d.resolved_code')} AS in_scope
+			        ${inScopeSql('d.resolved_code')} AS in_scope,
+			        CASE WHEN $3::text IS NULL THEN NULL
+			             ELSE EXISTS (SELECT 1 FROM species_region_membership m
+			                           WHERE m.region_code = $3 AND m.species_code = d.resolved_code)
+			        END AS recorded,
+			        -- The state's busiest month for the partner, as a share of checklists.
+			        (SELECT max(f.num / s.n) FROM species_month_freq f
+			           JOIN loc_month_samples s ON s.loc_code = f.loc_code AND s.month = f.month
+			          WHERE $3::text IS NOT NULL AND f.loc_code = $3
+			            AND f.species_code = d.resolved_code AND s.n > 0) AS peak
 			   FROM species_similar_display d
 			   LEFT JOIN taxonomy_cache tc
 			          ON tc.species_code = d.resolved_code AND tc.category = 'species'
@@ -2199,7 +2225,7 @@ export async function getSimilarSpecies(code: string, userId: number): Promise<S
 			          ON sm.species_code = d.resolved_code AND sm.kind = 'photo' AND sm.rank = 1
 			  WHERE d.species_code = $2
 			  ORDER BY d.position`,
-			[userId, code]
+			[userId, code, regionCode]
 		)
 	]);
 	const inatStatus = (statusRes.rows[0]?.inat_similar_status ?? 'pending') as InatSimilarStatus;
@@ -2238,7 +2264,11 @@ export async function getSimilarSpecies(code: string, userId: number): Promise<S
 						height: r.height
 					}
 				: null,
-			seen: r.seen
+			seen: r.seen,
+			recorded: r.recorded,
+			// No state-level month row for a recorded partner means it was
+			// never above zero there: rare too.
+			rare: r.recorded === true && (r.peak === null ? 0 : Number(r.peak)) < RARE_PEAK
 		});
 	}
 	return { similar, unresolved, inatStatus };

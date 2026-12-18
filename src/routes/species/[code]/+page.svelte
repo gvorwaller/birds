@@ -25,6 +25,7 @@
   } from "$lib/alert-evidence";
   import { isHotspotLocId } from "$lib/loc-id";
   import { navigating, page } from "$app/state";
+  import { similarScopeHref } from "$lib/species-context";
   import { windowPhrase } from "$lib/time-windows";
   import { enhance } from "$app/forms";
   import { replaceState } from "$app/navigation";
@@ -718,6 +719,11 @@
     accountId={data.user?.id}
     currentSpeciesName={data.taxon.com_name}
     {partsDiagram}
+    area={data.similarArea}
+    scope={data.similarScope}
+    originLabel={data.originLabel}
+    nearHref={similarScopeHref(page.url, "near")}
+    allHref={similarScopeHref(page.url, "all")}
   />
 
   {#if hasFieldCraft}

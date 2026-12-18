@@ -95,7 +95,7 @@ export async function lookupOfficialCoordinates(
     return "not_hotspot";
   }
   await upsertLocationCoordinates(
-    [{ locId: locCode, locName: meta.locName, lat: meta.lat, lng: meta.lng }],
+    [{ locId: locCode, locName: meta.locName, lat: meta.lat, lng: meta.lng, subnational1Code: meta.stateCode }],
     "official",
     startedAt,
   );
@@ -156,10 +156,11 @@ const CATALOG_UNITS = `
     SELECT s.code, s.level FROM regions s
      WHERE s.level = 'subnational1' AND s.parent_code IN (SELECT region_code FROM split)
   )`;
+// An 'ok' unit stored before hotspot states were kept (0109, td-84291f) is due.
 const CATALOG_DUE = `
   NOT EXISTS (SELECT 1 FROM hotspot_catalog c
                WHERE c.region_code = u.code
-                 AND ((c.status = 'ok' AND c.fetched_at > NOW() - make_interval(days => $1))
+                 AND ((c.status = 'ok' AND c.with_states AND c.fetched_at > NOW() - make_interval(days => $1))
                    OR (c.status = 'error' AND c.fetched_at > NOW() - make_interval(hours => $2))))`;
 
 export interface CatalogUnit {
@@ -205,11 +206,11 @@ async function recordCatalogUnit(
   error: string | null,
 ): Promise<void> {
   await claimFencedQuery(
-    `INSERT INTO hotspot_catalog (region_code, status, hotspots, fetched_at, error)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO hotspot_catalog (region_code, status, hotspots, fetched_at, error, with_states)
+     VALUES ($1, $2, $3, $4, $5, true)
      ON CONFLICT (region_code) DO UPDATE
         SET status = EXCLUDED.status, hotspots = EXCLUDED.hotspots,
-            fetched_at = EXCLUDED.fetched_at, error = EXCLUDED.error`,
+            fetched_at = EXCLUDED.fetched_at, error = EXCLUDED.error, with_states = true`,
     [code, status, hotspots, at, error ? error.slice(0, 300) : null],
     "hotspot catalog",
   );
@@ -519,6 +520,8 @@ export interface CoordinateStatus {
   };
   /** Every hotspot with official coordinates stored (downloaded or not). */
   officialStored: number;
+  /** Of those, how many have their state saved (td-84291f: Similar species). */
+  withState: number;
 }
 
 /** Admin's integrity line (C4). */
@@ -562,7 +565,10 @@ export async function hotspotCoordinateStatus(): Promise<CoordinateStatus> {
          FROM units u LEFT JOIN hotspot_catalog c ON c.region_code = u.code`,
       [CATALOG_REFRESH_DAYS],
     ),
-    query<{ n: number }>(`SELECT count(*)::int AS n FROM ebird_locations WHERE coord_source = 'official'`),
+    query<{ n: number; with_state: number }>(
+      `SELECT count(*)::int AS n, count(subnational1_code)::int AS with_state
+         FROM ebird_locations WHERE coord_source = 'official'`,
+    ),
   ]);
   const cat = catalog.rows[0];
   const lastRow = last.rows[0];
@@ -590,5 +596,6 @@ export async function hotspotCoordinateStatus(): Promise<CoordinateStatus> {
       oldestLoadedAt: cat?.oldest ? new Date(cat.oldest).toISOString() : null,
     },
     officialStored: official.rows[0]?.n ?? 0,
+    withState: official.rows[0]?.with_state ?? 0,
   };
 }

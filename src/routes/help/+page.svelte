@@ -1169,6 +1169,20 @@
 						<em>data fetch failed</em> (the card says so and retries
 						automatically); and <em>data still loading</em> for a newly added
 						species (card absent until the background fetch lands).
+						The card puts first the look-alikes <strong>recorded in your state</strong>
+						in eBird's data. The state is the one the page's place is in: the place
+						you searched on Home, or else your saved home. It is the state most
+						eBird hotspots near that place are in, as on the Forecast. Any record
+						counts, even a single stray, so a look-alike recorded there on under
+						0.1% of checklists in every month is marked
+						<strong>Rare in</strong> that state. Look-alikes never recorded there
+						are folded under <strong>Not recorded in</strong> the state, with
+						their number; open it to see them. <strong>Anywhere</strong> shows the
+						whole list in iNaturalist's order, and Back and Refresh keep your
+						choice. With no home set, when the place is near a border or out at
+						sea and the hotspots don't agree on one state, or when no eBird data
+						is loaded for that state yet, the card shows the whole list and says
+						why.
 						Tapping a similar species keeps your navigation trail intact,
 						so you can explore comparisons and use <strong>Your path</strong> to
 						retrace your steps.

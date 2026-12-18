@@ -698,13 +698,15 @@
         {#if hc.catalog.oldestLoadedAt}
           Each region is refreshed every 30 days (oldest {ago(hc.catalog.oldestLoadedAt)}).
         {/if}
-        {hc.officialStored.toLocaleString()} hotspots have official coordinates saved.
+        {hc.officialStored.toLocaleString()} hotspots have official coordinates saved,
+        {hc.withState.toLocaleString()} of them with their state.
       </p>
       <p class="muted">
         The Field Guide and Hotspots &amp; data map searches can only find
         hotspots whose coordinates are saved. A background check loads every
         eBird hotspot in every region, and each hotspot load saves its own
-        official coordinates.
+        official coordinates. Similar species on a species page uses the
+        saved states to tell which state the page's place is in.
       </p>
       <p>
         {#if hc.repairQueued}

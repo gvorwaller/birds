@@ -427,6 +427,65 @@ describe.skipIf(!dbUp)("durable hotspot coordinates (td-c2f2b2)", () => {
       expect(await catalogRow(C("NONE"))).toMatchObject({ status: "ok", hotspots: 0 });
     });
 
+    it("keeps each hotspot's state from the list; an odd code or none is unknown; a later answer without one keeps it (td-84291f)", async () => {
+      const [h1, h2, h3] = [newId(), newId(), newId()];
+      const state = `ZZ-${tag.slice(0, 3)}`;
+      const s1 = async (loc: string) =>
+        (await query<{ s: string | null }>("SELECT subnational1_code AS s FROM ebird_locations WHERE loc_id = $1", [loc]))
+          .rows[0]?.s;
+      const result = await repairHotspotCoordinates("zz-key", {
+        onlyLocCodes: [],
+        catalogUnits: async () => [{ code: C("ST"), level: "country" }],
+        fetchCatalog: async () => ({
+          data: [
+            { locId: h1, locName: "State one", lat: 41, lng: 42, subnational1Code: state },
+            { locId: h2, locName: "State odd", lat: 43, lng: 44, subnational1Code: "not a code" },
+            { locId: h3, locName: "State none", lat: 45, lng: 46 },
+          ],
+          startedAt: new Date(),
+        }),
+      });
+      expect(result).toMatchObject({ outcome: "complete", catalogUnits: 1, catalogHotspots: 3 });
+      expect([await s1(h1), await s1(h2), await s1(h3)]).toEqual([state, null, null]);
+      const unit = await query<{ with_states: boolean }>(
+        "SELECT with_states FROM hotspot_catalog WHERE region_code = $1",
+        [C("ST")],
+      );
+      expect(unit.rows[0].with_states).toBe(true);
+      // Hotspot info may leave the state out: the newer answer keeps the known one.
+      await upsertLocationCoordinates([{ locId: h1, locName: "State one", lat: 41.5, lng: 42 }], "official", new Date());
+      expect(await row(h1)).toMatchObject({ lat: 41.5 });
+      expect(await s1(h1)).toBe(state);
+      // An observation never writes a state.
+      await upsertLocationCoordinates([{ locId: h3, locName: "Seen", lat: 45, lng: 46, subnational1Code: state }], "observation", null);
+      expect(await s1(h3)).toBeNull();
+      // The status counts hotspots that have their state.
+      expect((await hotspotCoordinateStatus()).withState).toBeGreaterThanOrEqual(1);
+    });
+
+    it("a unit stored before states were kept is due again, a fresh one with states is not (td-84291f)", async () => {
+      const country = (
+        await query<{ code: string }>(
+          `SELECT c.code FROM regions c
+            WHERE c.level = 'country'
+              AND NOT EXISTS (SELECT 1 FROM hotspot_catalog h WHERE h.region_code = c.code)
+            ORDER BY c.code LIMIT 1`,
+        )
+      ).rows[0].code;
+      try {
+        await query(
+          `INSERT INTO hotspot_catalog (region_code, status, hotspots, fetched_at, with_states)
+           VALUES ($1, 'ok', 5, NOW(), false)`,
+          [country],
+        );
+        expect((await catalogUnitsDue()).map((u) => u.code)).toContain(country);
+        await query("UPDATE hotspot_catalog SET with_states = true WHERE region_code = $1", [country]);
+        expect((await catalogUnitsDue()).map((u) => u.code)).not.toContain(country);
+      } finally {
+        await query("DELETE FROM hotspot_catalog WHERE region_code = $1 AND hotspots = 5", [country]);
+      }
+    });
+
     it("a failure is recorded and retried later; three in a row end the run; 401 throws; 429 defers; a failed write fails the run", async () => {
       const units = ["E1", "E2", "E3", "E4"].map((n) => ({ code: C(n), level: "subnational1" as const }));
       const down = await repairHotspotCoordinates("zz-key", {

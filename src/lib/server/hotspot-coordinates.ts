@@ -31,9 +31,19 @@ export interface CoordinateRow {
   lng: number | null;
   /** Start of the request that supplied this row; else the call's startedAt. */
   fetchedAt?: Date;
+  /** The hotspot's state as eBird names it ('US-FL'); official rows only
+   * (td-84291f). Anything else is stored as unknown (stateCode). */
+  subnational1Code?: string | null;
 }
 
-/** Rows per statement: 5 arrays, well under the 65,535-parameter limit. */
+const STATE_CODE = /^[A-Z]{2}-[A-Z0-9]{1,3}$/;
+/** A state code ebird_locations accepts (0109's CHECK), else null: one odd
+ * code from eBird must not fail the whole batch. */
+export function stateCode(code: unknown): string | null {
+  return typeof code === "string" && STATE_CODE.test(code) ? code : null;
+}
+
+/** Rows per statement: 6 arrays (6 parameters), well under the 65,535-parameter limit. */
 export const COORDINATE_CHUNK = 2_000;
 
 /**
@@ -76,13 +86,15 @@ const OFFICIAL_SQL = `
     SELECT loc_id, loc_name, lat, lng, coord_source
       FROM ebird_locations WHERE loc_id = ANY($1::text[])
   ), up AS (
-    INSERT INTO ebird_locations AS e (loc_id, loc_name, lat, lng, coord_source, coord_fetched_at)
-    SELECT t.loc_id, t.loc_name, t.lat, t.lng, 'official', t.fetched_at
-      FROM unnest($1::text[], $2::text[], $3::float8[], $4::float8[], $5::timestamptz[])
-           AS t(loc_id, loc_name, lat, lng, fetched_at)
+    INSERT INTO ebird_locations AS e (loc_id, loc_name, lat, lng, coord_source, coord_fetched_at, subnational1_code)
+    SELECT t.loc_id, t.loc_name, t.lat, t.lng, 'official', t.fetched_at, t.s1
+      FROM unnest($1::text[], $2::text[], $3::float8[], $4::float8[], $5::timestamptz[], $6::text[])
+           AS t(loc_id, loc_name, lat, lng, fetched_at, s1)
     ON CONFLICT (loc_id) DO UPDATE
        SET loc_name = EXCLUDED.loc_name, lat = EXCLUDED.lat, lng = EXCLUDED.lng,
            coord_source = 'official', coord_fetched_at = EXCLUDED.coord_fetched_at,
+           -- A response without a state (hotspot info may omit it) keeps the known one.
+           subnational1_code = COALESCE(EXCLUDED.subnational1_code, e.subnational1_code),
            last_seen_at = CASE
              WHEN (e.loc_name, e.lat, e.lng, e.coord_source)
                   IS DISTINCT FROM (EXCLUDED.loc_name, EXCLUDED.lat, EXCLUDED.lng, 'official')
@@ -154,7 +166,10 @@ export async function upsertLocationCoordinates(
       chunk.map(([, r]) => r.lng),
     ];
     if (source === "official")
-      params.push(chunk.map(([, r]) => (r.fetchedAt ?? startedAt!).toISOString()));
+      params.push(
+        chunk.map(([, r]) => (r.fetchedAt ?? startedAt!).toISOString()),
+        chunk.map(([, r]) => stateCode(r.subnational1Code)),
+      );
     const sql = source === "official" ? OFFICIAL_SQL : OBSERVATION_SQL;
     const r = heldClaim()
       ? await claimFencedQuery<{ n: number }>(sql, params, "hotspot coordinates")

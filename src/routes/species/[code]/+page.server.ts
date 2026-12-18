@@ -34,6 +34,7 @@ import {
   type SpeciesObservationDetail,
 } from "$server/observations";
 import { verifiedHotspotLocIds } from "$server/hotspots";
+import { stateForPoint, type PlaceState } from "$server/place-state";
 import { pickSpeciesTeaserState } from "$server/forecast";
 import { streamed } from "$lib/streamed";
 import { parseBackDays, SPECIES_DEFAULT_BACK_DAYS } from "$lib/time-windows";
@@ -168,6 +169,17 @@ export const load: PageServerLoad = async ({ locals, params, url, request, depen
     : home;
   const distKm = locationContext?.distKm ?? SPECIES_DEFAULT_DIST_KM;
   const originLabel = locationContext?.label ?? null;
+
+  // Similar species by state (td-84291f): the state the page's place is in,
+  // from saved hotspot states only (no eBird call). Null without a place; a
+  // failure is "couldn't tell", never a broken page.
+  const similarScope: "near" | "all" = url.searchParams.get("similar") === "all" ? "all" : "near";
+  const similarAreaP: Promise<PlaceState | null> = origin
+    ? stateForPoint(origin.lat, origin.lon, distKm).catch((err) => {
+        console.error("[species] place state:", err);
+        return { kind: "unknown" as const };
+      })
+    : Promise.resolve(null);
 
   const apiKey = await getEbirdApiKey(userId);
   // Teaser peers (refactor plan Phase 5): closest-vs-best from the regions
@@ -317,7 +329,9 @@ export const load: PageServerLoad = async ({ locals, params, url, request, depen
   const [enrichment, sampleMedia, similar, externalSummary] = await Promise.all([
     getEnrichment(code),
     getSpeciesMedia(code),
-    getSimilarSpecies(code, userId),
+    similarAreaP.then((area) =>
+      getSimilarSpecies(code, userId, area?.kind === "state" && area.hasData ? area.code : null),
+    ),
     // Reports from other sources (td-eec7db Phase 3): one indexed read; a
     // failure hides the card rather than the page.
     externalSpeciesSummary(code).catch((err) => {
@@ -344,6 +358,8 @@ export const load: PageServerLoad = async ({ locals, params, url, request, depen
     enrichment,
     sampleMedia,
     similar,
+    similarArea: await similarAreaP,
+    similarScope,
     externalSummary,
     /** Carried into similar-species links: without lat/lng the next species
      * page reports around the SAVED HOME rather than the searched place

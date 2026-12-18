@@ -18,7 +18,14 @@
 			height: number | null;
 		} | null;
 		seen: boolean;
+		/** Recorded in the page's state; null when no state was asked for (td-84291f). */
+		recorded: boolean | null;
+		rare: boolean;
 	}
+	/** The state the page's place is in ($server/place-state PlaceState). */
+	export type SimilarArea =
+		| { kind: 'state'; code: string; name: string; hasData: boolean }
+		| { kind: 'unknown' };
 	export interface UnresolvedSimilarRow {
 		inat_sci_name: string;
 		inat_com_name: string | null;
@@ -52,7 +59,12 @@
 		open = $bindable(true),
 		accountId = null,
 		currentSpeciesName = null,
-		partsDiagram = null
+		partsDiagram = null,
+		area = null,
+		scope = 'near',
+		originLabel = null,
+		nearHref = '#similar-species',
+		allHref = '#similar-species'
 	}: {
 		similar: SimilarSpeciesRow[];
 		unresolved: UnresolvedSimilarRow[];
@@ -65,7 +77,35 @@
 		currentSpeciesName?: string | null;
 		/** The page species' Parts of a Bird drawing: part words in notes link to it (td-e4c6dd). */
 		partsDiagram?: DiagramId | null;
+		/** The page's state (td-84291f); null when the page has no place. */
+		area?: SimilarArea | null;
+		/** ?similar=all shows every look-alike as before. */
+		scope?: 'near' | 'all';
+		/** Home's searched place, when the page came from one. */
+		originLabel?: string | null;
+		/** The two choices' links ($lib/species-context similarScopeHref). */
+		nearHref?: string;
+		allHref?: string;
 	} = $props();
+
+	// td-84291f: look-alikes recorded in the page's state first; the rest fold
+	// into "Not recorded in <state>" (never silently dropped). "Anywhere" is
+	// the old single list. The choice is a URL parameter, so it works without
+	// JavaScript and survives Back and Refresh.
+	const region = $derived(area?.kind === 'state' && area.hasData ? area : null);
+	const grouped = $derived(region !== null && scope === 'near');
+	const recordedRows = $derived(grouped ? similar.filter((r) => r.recorded !== false) : similar);
+	const notRecordedRows = $derived(grouped ? similar.filter((r) => r.recorded === false) : []);
+	let notRecordedOpen = $state(false);
+
+	const scopeHref = (next: 'near' | 'all') => (next === 'all' ? allHref : nearHref);
+	/** The chosen link is inert on a plain click; modified clicks keep their meaning. */
+	function stayOnCurrent(next: 'near' | 'all') {
+		return (e: MouseEvent) => {
+			if (next === scope && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey)
+				e.preventDefault();
+		};
+	}
 
 	const showCard = $derived(
 		similar.length > 0 ||
@@ -120,6 +160,7 @@
 					<em class="sci-name">{item.sci_name}</em>
 				</a>
 				<Badge kind={item.seen ? 'seen' : 'need'} label={item.seen ? 'Seen' : 'Need'} />
+				{#if grouped && region && item.rare}<span class="rare-tag">Rare in {region.name}</span>{/if}
 			</div>
 
 			{#if item.note}
@@ -153,11 +194,67 @@
 		<details class="sim-collapse" bind:open>
 			<summary><h2 id="similar-species" class="section-target" tabindex="-1">Similar species</h2></summary>
 		{#if similar.length > 0}
-			<div class="similar-list">
-				{#each similar as item (item.species_code)}
-					{@render row(item)}
-				{/each}
-			</div>
+			{#if region}
+				<div class="area-row">
+					<span id="similar-area-label">Show</span>
+					<span class="area-toggle" role="group" aria-labelledby="similar-area-label">
+						<a
+							href={scopeHref('near')}
+							aria-current={scope === 'near' ? 'true' : undefined}
+							onclick={stayOnCurrent('near')}
+							data-sveltekit-noscroll
+							data-sveltekit-keepfocus>Recorded in {region.name}</a
+						>
+						<a
+							href={scopeHref('all')}
+							aria-current={scope === 'all' ? 'true' : undefined}
+							onclick={stayOnCurrent('all')}
+							data-sveltekit-noscroll
+							data-sveltekit-keepfocus>Anywhere</a
+						>
+					</span>
+				</div>
+				<p class="area-note muted">
+					{#if grouped}
+						Look-alikes in eBird’s records for {region.name}, the state {originLabel ??
+							'your home'} is in. Any record counts, even a single stray.
+					{:else}
+						Every look-alike, wherever it occurs.
+					{/if}
+				</p>
+			{:else if area === null}
+				<p class="area-note muted">
+					<a href="/settings#home-location">Set a home location</a> to see which of these are recorded
+					in your state.
+				</p>
+			{:else if area.kind === 'state'}
+				<p class="area-note muted">
+					No eBird data is loaded for {area.name}, so all similar species are shown.
+				</p>
+			{:else}
+				<p class="area-note muted">
+					Couldn’t tell which state this place is in, so all similar species are shown.
+				</p>
+			{/if}
+			{#if recordedRows.length > 0}
+				<div class="similar-list">
+					{#each recordedRows as item (item.species_code)}
+						{@render row(item)}
+					{/each}
+				</div>
+			{:else if region}
+				<p class="state-note muted">None of these look-alikes has been recorded in {region.name}.</p>
+			{/if}
+			{#if region && notRecordedRows.length > 0}
+				<details class="not-recorded" bind:open={notRecordedOpen}>
+					<summary>Not recorded in {region.name} ({notRecordedRows.length})</summary>
+					<div class="similar-list">
+						{#each notRecordedRows as item (item.species_code)}
+							{@render row(item)}
+						{/each}
+					</div>
+				</details>
+			{/if}
 		{/if}
 		{#if inatStatus === 'no_mapping'}
 			<p class="state-note muted">
@@ -263,6 +360,84 @@
 		margin: 6px 0 0;
 		padding-left: 18px;
 		line-height: 1.5;
+	}
+	.area-row {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 12px;
+		margin: 4px 0 0;
+		font-weight: 600;
+	}
+	.area-toggle {
+		display: inline-flex;
+		flex-wrap: wrap;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg);
+		padding: 2px;
+	}
+	.area-toggle a {
+		min-height: 48px;
+		display: inline-flex;
+		align-items: center;
+		padding: 0 14px;
+		border-radius: 6px;
+		color: var(--text);
+		text-decoration: none;
+	}
+	.area-toggle a[aria-current] {
+		background: var(--accent);
+		color: var(--on-accent);
+	}
+	@media (hover: hover) {
+		.area-toggle a:not([aria-current]):hover {
+			text-decoration: underline;
+		}
+	}
+	.area-toggle a:focus-visible {
+		outline: 3px solid var(--accent);
+		outline-offset: 2px;
+	}
+	.area-note {
+		font-size: 0.84rem;
+		margin: 8px 0 4px;
+		line-height: 1.4;
+	}
+	.area-note a {
+		color: var(--link);
+		text-underline-offset: 2px;
+	}
+	.rare-tag {
+		display: inline-block;
+		padding: 1px 8px;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		font-size: 0.75rem;
+		color: var(--text);
+	}
+	.not-recorded {
+		margin: 8px 0 0;
+		border-top: 1px solid var(--border);
+	}
+	.not-recorded > summary {
+		min-height: 48px;
+		display: flex;
+		align-items: center;
+		cursor: pointer;
+		font-weight: 600;
+		color: var(--text);
+	}
+	.not-recorded > summary {
+		list-style: none;
+	}
+	.not-recorded > summary::-webkit-details-marker {
+		display: none;
+	}
+	/* The card's own trailing arrow (.sim-collapse summary::after) also marks
+	   this nested summary; the card is open, so show ▸ while this is closed. */
+	.sim-collapse .not-recorded:not([open]) > summary::after {
+		content: '▸';
 	}
 	.ai-attrib a {
 		color: var(--link);

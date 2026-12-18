@@ -12,7 +12,7 @@ const page = read("src/routes/species/[code]/+page.svelte");
 const server = read("src/routes/species/[code]/+page.server.ts");
 
 function row(code: string, note: string | null): SimilarSpeciesRow {
-  return { species_code: code, com_name: `Bird ${code}`, sci_name: "Avis", misid_count: 3, note, photo: null, seen: false };
+  return { species_code: code, com_name: `Bird ${code}`, sci_name: "Avis", misid_count: 3, note, photo: null, seen: false, recorded: null, rare: false };
 }
 
 describe("part-term links on species pages (td-e4c6dd)", () => {

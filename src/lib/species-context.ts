@@ -84,3 +84,17 @@ export function speciesLinkHref(
   }
   return `/species/${encodeURIComponent(speciesCode)}?${params.toString()}`;
 }
+
+/**
+ * Similar species' area choice (td-84291f): the current URL with only
+ * `similar` changed ("near" = no parameter, the default; "all" = Anywhere),
+ * landing on the card's heading. Every other parameter (the place, back,
+ * returnTo) is kept.
+ */
+export function similarScopeHref(url: URL, scope: "near" | "all"): string {
+  const p = new URLSearchParams(url.searchParams);
+  if (scope === "all") p.set("similar", "all");
+  else p.delete("similar");
+  const qs = p.toString();
+  return `${url.pathname}${qs ? `?${qs}` : ""}#similar-species`;
+}
