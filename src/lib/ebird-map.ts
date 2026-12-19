@@ -11,7 +11,7 @@
  * hand on 2026-12-18: "Year-round, All years", points open checklists.
  */
 
-import type { RegionBox } from "$lib/geo";
+import { boxAround, type RegionBox } from "$lib/geo";
 
 /** The same box shape as a region's stored bounds (0047). */
 export type MapBox = RegionBox;
@@ -27,15 +27,15 @@ const up = (v: number) => Math.ceil(v * 1000) / 1000;
 /**
  * The eBird map URL for a species on a box, or null when the box is unusable.
  * A box that wraps the antimeridian (minLon > maxLon, legal for a region,
- * none on prod 2026-12-18) opens on the full longitude span rather than
- * guessing how eBird reads a wrapped box.
+ * none on prod 2026-12-18) has no honest eBird viewport: the full longitude
+ * span would open on most of the globe (CODEX1 td-f5b8a3), so no link.
  */
 export function ebirdMapHref(speciesCode: string, box: MapBox | null): string | null {
   if (!box || !speciesCode) return null;
   const { minLat, maxLat } = box;
-  let { minLon, maxLon } = box;
+  const { minLon, maxLon } = box;
   if (![minLat, maxLat, minLon, maxLon].every(Number.isFinite) || minLat > maxLat) return null;
-  if (minLon > maxLon) [minLon, maxLon] = [-180, 180];
+  if (minLon > maxLon) return null;
   const p = new URLSearchParams({
     yr: "all",
     "env.minX": String(down(clamp(minLon, -180, 180))),
@@ -44,4 +44,24 @@ export function ebirdMapHref(speciesCode: string, box: MapBox | null): string | 
     "env.maxY": String(up(clamp(maxLat, -90, 90))),
   });
   return `https://ebird.org/map/${encodeURIComponent(speciesCode)}?${p}`;
+}
+
+/**
+ * The map box `km` around a point, or null when it has no honest viewport.
+ * boxAround widens a circle that crosses ±180° to every longitude (right for
+ * its proximity SQL, which then filters by distance), but as a map view that
+ * is a strip round the globe centred far away (CODEX1 td-f5b8a3). A circle
+ * reaching a pole keeps every longitude: that is the true view.
+ */
+export function pointMapBox(lat: number | null, lng: number | null, km: number): MapBox | null {
+  if (lat == null || lng == null || ![lat, lng, km].every(Number.isFinite) || km <= 0) return null;
+  const box = boxAround(lat, lng, km);
+  const allLongitudes = box.minLon <= -180 && box.maxLon >= 180;
+  const reachesPole = box.minLat <= -90 || box.maxLat >= 90;
+  return allLongitudes && !reachesPole ? null : box;
+}
+
+/** eBird's map of a species around one hotspot, all years. */
+export function hotspotMapHref(speciesCode: string, lat: number | null, lng: number | null): string | null {
+  return ebirdMapHref(speciesCode, pointMapBox(lat, lng, HOTSPOT_MAP_KM));
 }

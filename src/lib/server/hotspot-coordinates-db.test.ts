@@ -452,14 +452,14 @@ describe.skipIf(!dbUp)("durable hotspot coordinates (td-c2f2b2)", () => {
       });
       expect(result).toMatchObject({ outcome: "complete", catalogUnits: 1, catalogHotspots: 3 });
       expect([await s1(h1), await s1(h2), await s1(h3)]).toEqual([state, null, state]);
-      // h2: an odd state, so any county is accepted only by its own shape;
-      // h3: the county is not in the row's state.
-      expect([await s2(h1), await s2(h2), await s2(h3)]).toEqual([county, "ZZ-OTH-1", null]);
+      // h2: no valid state, so no county; h3: the county is not in the row's state.
+      expect([await s2(h1), await s2(h2), await s2(h3)]).toEqual([county, null, null]);
       const unit = await query<{ with_states: boolean; with_counties: boolean }>(
         "SELECT with_states, with_counties FROM hotspot_catalog WHERE region_code = $1",
         [C("ST")],
       );
       expect(unit.rows[0]).toEqual({ with_states: true, with_counties: true });
+      expect((await hotspotCoordinateStatus()).withCounty).toBeGreaterThanOrEqual(1);
       // Hotspot info may leave the state out: the newer answer keeps the known one.
       await upsertLocationCoordinates([{ locId: h1, locName: "State one", lat: 41.5, lng: 42 }], "official", new Date());
       expect(await row(h1)).toMatchObject({ lat: 41.5 });
@@ -468,11 +468,17 @@ describe.skipIf(!dbUp)("durable hotspot coordinates (td-c2f2b2)", () => {
       // An observation never writes a state.
       await upsertLocationCoordinates([{ locId: h2, locName: "Seen", lat: 43, lng: 44, subnational1Code: state, subnational2Code: county }], "observation", null);
       expect(await s1(h2)).toBeNull();
-      expect(await s2(h2)).toBe("ZZ-OTH-1");
+      expect(await s2(h2)).toBeNull();
+      // The saved pair never disagrees (CODEX1 td-f5b8a3): a county with no
+      // state is not saved, and a newer, different state clears the county.
+      await upsertLocationCoordinates([{ locId: h1, locName: "State one", lat: 41.5, lng: 42, subnational2Code: county }], "official", new Date(Date.now() + 1000));
+      expect([await s1(h1), await s2(h1)]).toEqual([state, county]);
+      const other = `ZZ-${tag.slice(3, 6) || "OTH"}X`.slice(0, 6);
+      await upsertLocationCoordinates([{ locId: h1, locName: "State one", lat: 41.5, lng: 42, subnational1Code: other }], "official", new Date(Date.now() + 2000));
+      expect([await s1(h1), await s2(h1)]).toEqual([other, null]);
       // The status counts hotspots that have their state.
       const status = await hotspotCoordinateStatus();
       expect(status.withState).toBeGreaterThanOrEqual(1);
-      expect(status.withCounty).toBeGreaterThanOrEqual(1);
     });
 
     it("a unit stored before states or counties were kept is due again, a fresh one with both is not (td-84291f, td-f5b8a3)", async () => {

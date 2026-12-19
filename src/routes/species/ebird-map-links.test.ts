@@ -36,7 +36,7 @@ describe("Field guide row: Sightings on eBird's map (td-f5b8a3)", () => {
     expect(link).toContain(`href="${MAP.replaceAll("&", "&amp;")}"`);
     expect(link).toContain('target="_blank"');
     expect(link).toContain('rel="noopener"');
-    expect(link).toContain(`aria-label="White Wagtail sightings on eBird's map, Lake Elberta, all years (opens eBird)"`);
+    expect(link).toContain(`aria-label="Sightings on eBird's map: White Wagtail, Lake Elberta, all years (opens eBird)"`);
     expect(link).toContain("Sightings on eBird's map ↗</a>");
   });
 
@@ -55,7 +55,8 @@ describe("pages wire the links from saved boxes (td-f5b8a3)", () => {
   it("the Field guide passes each row eBird's map of the list's place and says what it is for", () => {
     expect(listLoader).toContain("ebirdMapBox: await ebirdMapBoxP");
     expect(list).toContain("mapHref={ebirdMapHref(r.species_code, data.location?.ebirdMapBox ?? null)}");
-    expect(list).toContain("{#if data.location?.ebirdMapBox && data.results.length > 0}");
+    // The note shows only when the row links can (CODEX1: a wrapped box has no link).
+    expect(list).toContain('{#if ebirdMapHref("x", data.location?.ebirdMapBox ?? null) && data.results.length > 0}');
     expect(list).toContain("opens eBird's map of this place with every year shown");
   });
 
@@ -65,5 +66,37 @@ describe("pages wire the links from saved boxes (td-f5b8a3)", () => {
     const nearest = species.slice(species.indexOf("{#if hasNearestReports}"), species.indexOf("Check nearest reports</a"));
     expect(nearest).toContain("For older sightings and their checklists:");
     expect(nearest).toContain("on eBird's map ↗</a");
+  });
+
+  it("the species page's header links every year's sightings, outside any fold", () => {
+    const head = species.slice(species.indexOf('<header class="page-head">'), species.indexOf("</header>"));
+    expect(head).toContain("{#if nearestMapHref && data.nearestMapArea}");
+    expect(head).toContain("every year, on eBird's map ↗</a");
+    expect(head).toContain("its points open the dates and checklists");
+  });
+});
+
+describe("owner's path: hotspot page and Where to find (td-f5b8a3)", () => {
+  const hotspot = readFileSync(resolve(process.cwd(), "src/routes/hotspots/[locId]/+page.svelte"), "utf8");
+  const forecast = readFileSync(resolve(process.cwd(), "src/routes/forecast/species/+page.svelte"), "utf8");
+  const forecastLoader = readFileSync(resolve(process.cwd(), "src/routes/forecast/species/+page.server.ts"), "utf8");
+
+  it("each species on the hotspot's monthly list links eBird's map around the hotspot", () => {
+    const monthly = hotspot.slice(hotspot.indexOf('<ul class="mspecies">'), hotspot.indexOf("</ul>", hotspot.indexOf('<ul class="mspecies">')));
+    expect(monthly).toContain("{@const mapHref = hotspotMapHref(sp.speciesCode, data.lat, data.lng)}");
+    expect(hotspot).toContain('{#if hotspotMapHref("x", data.lat, data.lng)}');
+    expect(monthly).toContain("eBird map ↗</a");
+    expect(monthly).toContain('target="_blank"');
+  });
+
+  it("Where to find links the region, each county, the drilled county and each hotspot", () => {
+    expect(forecastLoader).toContain("mapBoxes,");
+    expect(forecastLoader).toContain("regionMapBox: region ? (placeBoxes[region.code] ?? null) : null");
+    expect(forecastLoader).toContain("countyMapBox: county ? (placeBoxes[county.code] ?? null) : null");
+    expect(forecast).toContain("ebirdMapHref(data.taxon.species_code, data.regionMapBox)");
+    expect(forecast).toContain("every year, on eBird's map ↗</a");
+    expect(forecast.match(/href=\{countyMapHref\(c\.code\)\}/g)).toHaveLength(2);
+    expect(forecast).toContain("ebirdMapHref(data.taxon.species_code, data.countyMapBox)");
+    expect(forecast.match(/href=\{hotspotMapHref\(data\.taxon\.species_code, sel\.lat, sel\.lng\)\}/g)).toHaveLength(2);
   });
 });

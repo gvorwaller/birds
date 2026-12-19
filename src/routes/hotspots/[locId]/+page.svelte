@@ -7,6 +7,7 @@
   import { canonicalHref, withReturnTo, type NavigationUiState } from "$lib/navigation-context";
   import { navigationAction } from "$lib/navigation-context.svelte";
   import { hotspotForecastHref } from "$lib/place-forecast";
+  import { hotspotMapHref } from "$lib/ebird-map";
   import { speciesLinkHref } from "$lib/species-context";
   import { jobsPoll } from "$lib/job-poll.svelte";
   import { jobPresentationText } from "$lib/job-presentation";
@@ -510,6 +511,7 @@
           {:else}
             <ul class="mspecies">
               {#each showAllMonthly ? data.monthly.species : data.monthly.species.slice(0, MONTHLY_PREVIEW) as sp (sp.speciesCode)}
+                {@const mapHref = hotspotMapHref(sp.speciesCode, data.lat, data.lng)}
                 <li class="path-focus-target" id={`hotspot-monthly-${sp.speciesCode}`}>
                   <a href={speciesHref(sp.speciesCode, canonicalHref(tabHref("monthly", { month: String(data.month) })) ?? currentCanonical)} onclick={adopt(sp.comName, `hotspot-monthly-${sp.speciesCode}`)}
                     >{sp.comName}</a
@@ -519,6 +521,17 @@
                       kind="seen"
                       label="Seen"
                     />{/if}
+                  {#if mapHref}
+                    <!-- td-f5b8a3: dates and checklists live on eBird's map. -->
+                    <a
+                      class="cl"
+                      href={mapHref}
+                      target="_blank"
+                      rel="noopener"
+                      aria-label={`eBird map: ${sp.comName} at ${data.locName ?? "this hotspot"}, all years (opens eBird)`}
+                      >eBird map ↗</a
+                    >
+                  {/if}
                 </li>
               {/each}
             </ul>
@@ -534,6 +547,12 @@
               </button>
             {/if}
             <p class="muted">† = few checklists that month — treat as a hint.</p>
+            {#if hotspotMapHref("x", data.lat, data.lng)}
+              <p class="muted">
+                “eBird map ↗” opens eBird's map of that species here
+                with every year shown; its points open the dates and checklists.
+              </p>
+            {/if}
           {/if}
         {/if}
       </section>
@@ -765,7 +784,8 @@
     align-items: center;
     min-height: 48px;
   }
-  .obs a.cl {
+  .obs a.cl,
+  .mspecies a.cl {
     margin-left: auto;
     color: var(--accent);
     font-weight: 600;

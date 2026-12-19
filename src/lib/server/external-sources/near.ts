@@ -7,6 +7,7 @@
  */
 import type { PoolClient } from 'pg';
 import { withReadSnapshot } from '$lib/db';
+import { boxAround } from '$lib/geo';
 import { PIN_MAX_UNCERTAINTY_M, type ExternalSourceInfo } from './reports';
 
 type Db = Pick<PoolClient, 'query'>;
@@ -84,25 +85,8 @@ export interface ExternalNearCard {
 	nearest: (NearPlaceRef & { regionCode: string }) | null;
 }
 
-/**
- * A latitude/longitude box that contains the whole circle of `km` around the
- * point (CODEX1 td-46fff6 F2: the exact spherical extent, not dLat/cos(lat),
- * which falls short of the circle's widest longitude). A circle that reaches
- * a pole or crosses ±180° gets every longitude; the haversine cut that
- * follows trims the extra.
- */
-export function boxAround(lat: number, lon: number, km: number) {
-	const a = km / EARTH_KM;
-	const dLat = (a * 180) / Math.PI;
-	const phi = (lat * Math.PI) / 180;
-	const full = { minLon: -180, maxLon: 180 };
-	let lons = full;
-	if (Math.abs(phi) + a < Math.PI / 2) {
-		const dLon = (Math.asin(Math.min(Math.sin(a) / Math.cos(phi), 1)) * 180) / Math.PI;
-		if (lon - dLon >= -180 && lon + dLon <= 180) lons = { minLon: lon - dLon, maxLon: lon + dLon };
-	}
-	return { minLat: Math.max(lat - dLat, -90), maxLat: Math.min(lat + dLat, 90), ...lons };
-}
+// boxAround moved to $lib/geo (td-f5b8a3: the browser builds eBird map boxes too).
+export { boxAround };
 
 /** Years y with month (y, m) wholly inside some window (windows are month-aligned). */
 export function monthYearsIn(windows: { windowStart: string; windowEnd: string }[], month: number): number {

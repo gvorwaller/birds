@@ -622,6 +622,18 @@
         <SpeciesViewed code={data.taxon.species_code} accountId={data.user.id} />
       {/key}
     {/if}
+    {#if nearestMapHref && data.nearestMapArea}
+      <!-- td-f5b8a3: older sightings, with their dates and checklists, live on
+           eBird's map; the owner missed the link inside Nearest reports. -->
+      <p class="sightings-map">
+        <a href={nearestMapHref} target="_blank" rel="noopener"
+          >Sightings {data.nearestMapArea.kind === "state"
+            ? `in ${data.nearestMapArea.name}`
+            : `near home (about ${formatDistance(data.nearestMapArea.km, distanceUnit)} each way)`}, every year, on eBird's map ↗</a
+        >
+        <span class="muted">— its points open the dates and checklists.</span>
+      </p>
+    {/if}
     <!-- One fixed place for every species, filled in or not: it used to sit at the
          foot of Finding this bird or About, and was missing when neither existed. -->
     {#if data.isAdmin && data.taxon.category === 'species'}
@@ -1121,7 +1133,7 @@
           <a href={nearestMapHref} target="_blank" rel="noopener"
             >Every year {data.nearestMapArea.kind === "state"
               ? `in ${data.nearestMapArea.name}`
-              : `within ${formatDistance(data.nearestMapArea.km, distanceUnit)} of home`} on eBird's map ↗</a
+              : `near home (about ${formatDistance(data.nearestMapArea.km, distanceUnit)} each way)`} on eBird's map ↗</a
           >
         </p>
       {/if}
@@ -1962,6 +1974,15 @@
     color: var(--accent);
     font-weight: 700;
     text-decoration: none;
+  }
+  .sightings-map {
+    margin: 4px 0 0;
+  }
+  .sightings-map a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 48px;
+    font-weight: 600;
   }
   .map-all-years {
     margin: 10px 0 0;

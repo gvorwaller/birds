@@ -303,3 +303,23 @@ export function isInsideRegion(
   if (!boxSupportsProximity(box)) return false;
   return lat >= box.minLat && lat <= box.maxLat && lonInBox(lon, box);
 }
+
+/**
+ * A latitude/longitude box that contains the whole circle of `km` around the
+ * point (CODEX1 td-46fff6 F2: the exact spherical extent, not dLat/cos(lat),
+ * which falls short of the circle's widest longitude). A circle that reaches
+ * a pole or crosses ±180° gets every longitude; the haversine cut that
+ * follows trims the extra.
+ */
+export function boxAround(lat: number, lon: number, km: number) {
+  const a = km / 6371;
+  const dLat = (a * 180) / Math.PI;
+  const phi = (lat * Math.PI) / 180;
+  const full = { minLon: -180, maxLon: 180 };
+  let lons = full;
+  if (Math.abs(phi) + a < Math.PI / 2) {
+    const dLon = (Math.asin(Math.min(Math.sin(a) / Math.cos(phi), 1)) * 180) / Math.PI;
+    if (lon - dLon >= -180 && lon + dLon <= 180) lons = { minLon: lon - dLon, maxLon: lon + dLon };
+  }
+  return { minLat: Math.max(lat - dLat, -90), maxLat: Math.min(lat + dLat, 90), ...lons };
+}

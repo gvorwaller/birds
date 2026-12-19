@@ -272,6 +272,45 @@ export async function hotspotFromCache(locId: string): Promise<HotspotMeta | nul
 	};
 }
 
+/**
+ * The durable fallback for a hotspot's identity (CODEX1 td-f5b8a3): the
+ * saved row with OFFICIAL coordinates. Only eBird's own hotspot lists and
+ * the isHotspot-checked info answer write 'official' (hotspot-coordinates.ts),
+ * so it is the same evidence as the two caches above, which expire. Without
+ * it, a downloaded hotspot read as unverified once both caches were evicted
+ * and lost its Monthly tab.
+ */
+export async function savedOfficialHotspot(locId: string): Promise<HotspotMeta | null> {
+	const row = (
+		await query<{
+			loc_name: string | null;
+			lat: number | null;
+			lng: number | null;
+			subnational1_code: string | null;
+			subnational2_code: string | null;
+		}>(
+			`SELECT loc_name, lat, lng, subnational1_code, subnational2_code
+			   FROM ebird_locations WHERE loc_id = $1 AND coord_source = 'official'`,
+			[locId]
+		)
+	).rows[0];
+	const lat = finiteCoordinate(row?.lat, -90, 90);
+	const lng = finiteCoordinate(row?.lng, -180, 180);
+	if (!row || typeof row.loc_name !== 'string' || !row.loc_name.trim() || lat == null || lng == null) return null;
+	return {
+		locId,
+		locName: row.loc_name.trim(),
+		lat,
+		lng,
+		countyCode: row.subnational2_code,
+		stateCode: row.subnational1_code,
+		numSpeciesAllTime: null,
+		numChecklistsAllTime: null,
+		latestObsDt: null,
+		isHotspot: true
+	};
+}
+
 export interface HotspotPlace {
 	googlePlaceId: string | null;
 	googlePlaceName: string | null;

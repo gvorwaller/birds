@@ -48,10 +48,11 @@ export function stateCode(code: unknown): string | null {
 
 const COUNTY_CODE = /^[A-Z]{2}-[A-Z0-9]{1,3}-[A-Z0-9]{1,6}$/;
 /** A county code ebird_locations accepts (0110's CHECK) that lies in the
- * row's state when the state is known, else null. */
+ * row's own valid state, else null: a county is saved only with its state,
+ * so the saved pair can never disagree (CODEX1 td-f5b8a3). */
 export function countyCode(code: unknown, state: string | null): string | null {
   if (typeof code !== "string" || !COUNTY_CODE.test(code)) return null;
-  return state == null || code.startsWith(`${state}-`) ? code : null;
+  return state != null && code.startsWith(`${state}-`) ? code : null;
 }
 
 /** Rows per statement: 7 arrays (7 parameters), well under the 65,535-parameter limit. */
@@ -106,8 +107,15 @@ const OFFICIAL_SQL = `
            coord_source = 'official', coord_fetched_at = EXCLUDED.coord_fetched_at,
            -- A response without a state or county (hotspot info may omit
            -- them) keeps the known one.
+           -- The pair never disagrees (CODEX1 td-f5b8a3): a county arrives
+           -- only with its own state (countyCode), and a newer, different
+           -- state without a county clears the old county.
            subnational1_code = COALESCE(EXCLUDED.subnational1_code, e.subnational1_code),
-           subnational2_code = COALESCE(EXCLUDED.subnational2_code, e.subnational2_code),
+           subnational2_code = CASE
+             WHEN EXCLUDED.subnational2_code IS NOT NULL THEN EXCLUDED.subnational2_code
+             WHEN EXCLUDED.subnational1_code IS DISTINCT FROM e.subnational1_code
+                  AND EXCLUDED.subnational1_code IS NOT NULL THEN NULL
+             ELSE e.subnational2_code END,
            last_seen_at = CASE
              WHEN (e.loc_name, e.lat, e.lng, e.coord_source)
                   IS DISTINCT FROM (EXCLUDED.loc_name, EXCLUDED.lat, EXCLUDED.lng, 'official')

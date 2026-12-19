@@ -444,7 +444,7 @@
           </p>
         {/if}
         {#if data.location && coverage}<p class="coverage" role="status">{coverage.text}{#if coverage.status === "unavailable"} <a href="/forecast/data">Load an area in Hotspots &amp; data</a> to search here.{/if}</p>{/if}
-        {#if data.location?.ebirdMapBox && data.results.length > 0}
+        {#if ebirdMapHref("x", data.location?.ebirdMapBox ?? null) && data.results.length > 0}
           <!-- td-f5b8a3: we keep eBird's monthly totals, never single checklists. -->
           <p class="coverage map-note">
             For dates and checklists, each species' “Sightings on eBird's map”

@@ -26,6 +26,8 @@ import { returnTrail } from "$lib/return-link";
 import { externalSpeciesInRegion, externalSpeciesSummary } from "$server/external-sources/reports";
 import { queueExternalLoadAction } from "$server/external-sources/queue-action";
 import { streamed, type Streamed } from "$lib/streamed";
+import { placeMapBoxes } from "$server/ebird-map-box";
+import type { MapBox } from "$lib/ebird-map";
 import { latestParam, parseLatestChoice } from "$lib/time-windows";
 import {
   parseRegionCode,
@@ -281,10 +283,12 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     ranking: (RankedLoc & { seat: string | null; mapQuery: string })[];
     peaks: Record<string, { month: number; freq: number }>;
     dataYears: { begin: number; end: number } | null;
+    /** td-f5b8a3: each ranked county's (or state's) eBird map box. */
+    mapBoxes: Record<string, MapBox>;
   }
   let countyStats: Promise<Streamed<CountyStats>> = Promise.resolve({
     ok: true,
-    data: { ranking: [], peaks: {}, dataYears: null },
+    data: { ranking: [], peaks: {}, dataYears: null, mapBoxes: {} },
   });
   if (taxon && region && regionChildLevel) {
     if (apiKey) {
@@ -350,9 +354,15 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       // this restructure touches the exact lines.
       countyStats = streamed(
         (async () => {
-          const [ranked, peaks] = await Promise.all([
+          const [ranked, peaks, mapBoxes] = await Promise.all([
             rankLocsForSpeciesMonth(usable, speciesCode, month),
             bestMonthsByLoc(usable, speciesCode),
+            // td-f5b8a3: alongside the ranking, never after it; a failure
+            // only drops the eBird map links.
+            placeMapBoxes(usable).catch((err): Record<string, MapBox> => {
+              console.error("[forecast] eBird map boxes:", err);
+              return {};
+            }),
           ]);
           const usedMetas = usable.map((c) => meta.get(c)!);
           return {
@@ -375,6 +385,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
                   end: Math.max(...usedMetas.map((m) => m.endYear)),
                 }
               : null,
+            mapBoxes,
           };
         })(),
         () => "Could not rank counties — try again shortly.",
@@ -470,6 +481,16 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   // (Gaylon 2026-08-29), else the original alphabetical fallback.
   const sortedCountries = sortByProximity(countryList, home, countryCentroids, "US");
 
+  // td-f5b8a3: eBird's map of the species on the region and the drilled
+  // county, all years (saved data only; a failure only drops the links).
+  const placeBoxes =
+    taxon && region
+      ? await placeMapBoxes(county ? [region.code, county.code] : [region.code]).catch((err) => {
+          console.error("[forecast] eBird map boxes:", err);
+          return {} as Record<string, MapBox>;
+        })
+      : {};
+
   return {
     accountId: locals.user!.id,
     q,
@@ -493,6 +514,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     county,
     hotspotError,
     countyHotspots,
+    regionMapBox: region ? (placeBoxes[region.code] ?? null) : null,
+    countyMapBox: county ? (placeBoxes[county.code] ?? null) : null,
     externalCards: external?.cards ?? null,
     externalCountry,
     latest: latestParam(latestChoice),

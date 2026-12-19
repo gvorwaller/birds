@@ -20,6 +20,7 @@
   import { formatMonthWindow } from "$lib/forecast-calendar";
   import { speciesPageHref } from "$lib/forecast-species-links";
   import { mapsPlaceUrl } from "$lib/geo";
+  import { ebirdMapHref, hotspotMapHref } from "$lib/ebird-map";
   import { jobsPoll } from "$lib/job-poll.svelte";
   import { jobPresentationText } from "$lib/job-presentation";
   import { countryOf, regionLevel } from "$lib/region-code";
@@ -111,6 +112,13 @@
       alive = false;
     };
   });
+  /** td-f5b8a3: eBird's map of the species in the region, all years. */
+  const regionMap = $derived(data.taxon ? ebirdMapHref(data.taxon.species_code, data.regionMapBox) : null);
+  /** td-f5b8a3: eBird's map of the species in a ranked county, all years. */
+  function countyMapHref(code: string): string | null {
+    const box = countyStats?.ok ? countyStats.data.mapBoxes[code] : undefined;
+    return data.taxon && box ? ebirdMapHref(data.taxon.species_code, box) : null;
+  }
   const countyStats = $derived(
     countyStatsView?.key === countyStatsKey ? countyStatsView.res : null,
   );
@@ -425,6 +433,15 @@
   {#if data.taxon && data.region}
     <details class="card section-fold" id="species-forecast" open>
       <summary><h2>{data.taxon.com_name} in {data.region.name}</h2></summary>
+      {#if regionMap}
+        <!-- td-f5b8a3: dates and checklists live on eBird's map, not here. -->
+        <p class="sightings-map">
+          <a href={regionMap} target="_blank" rel="noopener"
+            >{data.taxon.com_name} in {data.region.name}, every year, on eBird's map ↗</a
+          >
+          <span class="muted">— its points open the dates and checklists.</span>
+        </p>
+      {/if}
 
       {#if data.forecast}
         {@const f = data.forecast}
@@ -737,6 +754,15 @@
                         target="_blank"
                         rel="noopener">eBird ↗</a
                       >
+                      {#if countyMapHref(c.code)}
+                        <a
+                          href={countyMapHref(c.code)}
+                          target="_blank"
+                          rel="noopener"
+                          aria-label={`eBird map: ${data.taxon.com_name} in ${c.name}, all years (opens eBird)`}
+                          >eBird map ↗</a
+                        >
+                      {/if}
                     </div>
                   </li>
                 {/each}
@@ -765,6 +791,16 @@
                             rel="noopener"
                             title="Show {c.name} on Google Maps">📍 Map</a
                           >
+                          {#if countyMapHref(c.code)}
+                            <a
+                              class="seatmap"
+                              href={countyMapHref(c.code)}
+                              target="_blank"
+                              rel="noopener"
+                              aria-label={`eBird map: ${data.taxon.com_name} in ${c.name}, all years (opens eBird)`}
+                              >eBird map ↗</a
+                            >
+                          {/if}
                         </span>
                         <span class="freq"
                           >{pct(c.freq)} (n={c.n.toLocaleString()}) †</span
@@ -820,6 +856,15 @@
             rel="noopener"
             title="Show {data.county.name} on Google Maps">📍 {data.county.name} on Google Maps</a
           >
+          {#if data.taxon && ebirdMapHref(data.taxon.species_code, data.countyMapBox)}
+            <a
+              class="county-sightings"
+              href={ebirdMapHref(data.taxon.species_code, data.countyMapBox)}
+              target="_blank"
+              rel="noopener"
+              >{data.taxon.com_name} in {data.county.name}, every year, on eBird's map ↗</a
+            >
+          {/if}
         </p>
         <p class="coverage">
           {#if ch.dataYears}{ch.dataYears.begin}–{ch.dataYears.end} ·
@@ -902,6 +947,15 @@
                           target="_blank"
                           rel="noopener">eBird ↗</a
                         >
+                        {#if data.taxon && hotspotMapHref(data.taxon.species_code, sel.lat, sel.lng)}
+                          <a
+                            href={hotspotMapHref(data.taxon.species_code, sel.lat, sel.lng)}
+                            target="_blank"
+                            rel="noopener"
+                            aria-label={`eBird map: ${data.taxon.com_name} at ${h.name}, all years (opens eBird)`}
+                            >eBird map ↗</a
+                          >
+                        {/if}
                         <a href={needsHereHref({ ...sel, locName: h.name })}
                           >My needs here</a
                         >
@@ -940,6 +994,15 @@
                             target="_blank"
                             rel="noopener">eBird ↗</a
                           >
+                          {#if data.taxon && hotspotMapHref(data.taxon.species_code, sel.lat, sel.lng)}
+                            <a
+                              href={hotspotMapHref(data.taxon.species_code, sel.lat, sel.lng)}
+                              target="_blank"
+                              rel="noopener"
+                              aria-label={`eBird map: ${data.taxon.com_name} at ${h.name}, all years (opens eBird)`}
+                              >eBird map ↗</a
+                            >
+                          {/if}
                           <a href={needsHereHref({ ...sel, locName: h.name })}
                             >My needs here</a
                           >
@@ -1125,6 +1188,22 @@
   }
   .countymap {
     margin: 0 0 4px;
+  }
+  .sightings-map {
+    margin: 0 0 8px;
+  }
+  .county-sightings {
+    display: flex;
+    align-items: center;
+    min-height: 48px;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+  .sightings-map a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 48px;
+    font-weight: 600;
   }
   .countymap .seatmap {
     padding-left: 0;

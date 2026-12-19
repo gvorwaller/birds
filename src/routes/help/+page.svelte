@@ -398,6 +398,16 @@
 						month. The <em>eBird ↗</em> badge still opens eBird itself.
 					</li>
 					<li>
+						<strong>eBird map ↗</strong> — each species on a hotspot's
+						<strong>Monthly</strong> tab has an <em>eBird map ↗</em> link. The app
+						keeps eBird's monthly totals, not the checklists themselves, so it
+						opens eBird's own map of that species around the hotspot with every
+						year shown; tap a point there to see the dates and checklists. Where
+						to find a bird has the same links: by the state or country at the top,
+						beside each county and each hotspot, and in the heading of a county's
+						hotspots.
+					</li>
+					<li>
 						Under the name, eBird's all-time species and checklist counts give
 						a sense of how heavily the place is birded.
 						<strong>About this hotspot on eBird ↗</strong> opens the hotspot's
@@ -1055,9 +1065,10 @@
 						every year shown; tap a point on eBird's map to see its sightings and
 						checklists. A hotspot opens on the area around it, a state or country
 						on its whole area, a searched place on its search circle, and a county
-						on the area its hotspots cover (on the whole state until the app has
-						learned which hotspots are in that county). A hotspot whose location
-						the app doesn't know has no link.
+						on the area its hotspots cover. There is no link when the app can't
+						show the place itself: a hotspot whose location it doesn't know, a
+						county with no hotspots it knows of, or a place that crosses the
+						180° line, where eBird's map would open on most of the globe.
 					</li>
 					<li>
 						<strong>Filter by map and radius</strong> — under Place, choose
@@ -1380,8 +1391,11 @@
 						Results show distance, location, date, source, and a checklist link when available.
 						Below the controls, <strong>Every year … on eBird's map ↗</strong> opens
 						eBird's map of the bird around your home with all years shown, for
-						sightings older than the window: within the chosen distance, or with
-						any distance, your home state.
+						sightings older than the window: a map centred on home reaching about
+						the chosen distance each way (eBird's map shows a rectangle, so its
+						corners reach a little farther), or with any distance, your home state. The same link,
+						<strong>Sightings … every year, on eBird's map ↗</strong>, sits under
+						the species' name at the top of the page.
 					</li>
 					<li>
 						<strong>How the lookup works.</strong> eBird's own nearest-report

@@ -17,6 +17,7 @@ import {
   hotspotMonthly,
   hotspotPlace,
   regionNames,
+  savedOfficialHotspot,
   validLocId,
   type HotspotMonthly,
   type RecentDay,
@@ -42,9 +43,10 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
       : new Date().getMonth() + 1;
   const returnLink = safeReturnTo(url.searchParams.get("returnTo"), url.searchParams.get("returnLabel"));
 
-  const [listMeta, officialCache, place, freqMap, seen, home, lastLoad, guideParentRes] = await Promise.all([
+  const [listMeta, officialCache, savedMeta, place, freqMap, seen, home, lastLoad, guideParentRes] = await Promise.all([
     hotspotFromCache(locId),
     officialHotspotCacheEntry(locId),
+    savedOfficialHotspot(locId),
     hotspotPlace(locId),
     frequencyMeta([locId]),
     seenSet(scopeId),
@@ -77,7 +79,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
     ),
   ]);
   const officialMeta = officialCache.meta;
-  const meta = listMeta ?? officialMeta;
+  // td-f5b8a3: the saved official record when both caches have expired.
+  const meta = listMeta ?? officialMeta ?? savedMeta;
   const freq = freqMap.get(locId) ?? null;
 
   const locName = meta?.locName ?? freq?.locName ?? place.locName ?? null;

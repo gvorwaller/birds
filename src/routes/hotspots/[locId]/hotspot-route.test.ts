@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   enqueueJob: vi.fn(),
   hotspotFromCache: vi.fn(),
   officialHotspotCacheEntry: vi.fn(),
+  savedOfficialHotspot: vi.fn(),
   resolveOfficialHotspot: vi.fn(),
   hotspotPlace: vi.fn(),
   regionNames: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock("$server/hotspot-sweep", () => ({ sweepAreaHotspots: mocks.sweepAreaHots
 vi.mock("$server/hotspot-page", () => ({
   hotspotFromCache: mocks.hotspotFromCache,
   officialHotspotCacheEntry: mocks.officialHotspotCacheEntry,
+  savedOfficialHotspot: mocks.savedOfficialHotspot,
   resolveOfficialHotspot: mocks.resolveOfficialHotspot,
   hotspotPlace: mocks.hotspotPlace,
   regionNames: mocks.regionNames,
@@ -72,6 +74,7 @@ beforeEach(() => {
   mocks.getEbirdApiKey.mockReset().mockResolvedValue("test-key");
   mocks.hotspotFromCache.mockReset().mockResolvedValue(null);
   mocks.officialHotspotCacheEntry.mockReset().mockResolvedValue({ meta: null, fetchedAt: null, fresh: false });
+  mocks.savedOfficialHotspot.mockReset().mockResolvedValue(null);
   mocks.resolveOfficialHotspot.mockReset().mockResolvedValue({
     meta: {
       locId: "L234146",
@@ -164,6 +167,36 @@ describe("hotspot load action recovery", () => {
     expect(data).toMatchObject({ numSpeciesAllTime: 1, numChecklistsAllTime: 2140 });
     expect(mocks.recentHotspotObs).not.toHaveBeenCalled();
     expect(mocks.hotspotMonthly).toHaveBeenCalled();
+  });
+
+  it("both caches expired: the saved official record keeps the hotspot, its Monthly tab and its eBird map links (CODEX1 td-f5b8a3)", async () => {
+    mocks.savedOfficialHotspot.mockResolvedValue({
+      locId: "L1328671", locName: "Lake Elberta", lat: 30.4297796, lng: -84.3005751,
+      countyCode: "US-FL-073", stateCode: "US-FL", numSpeciesAllTime: null,
+      numChecklistsAllTime: null, latestObsDt: null, isHotspot: true,
+    });
+    mocks.frequencyMeta.mockResolvedValue(new Map([["L1328671", {
+      locName: "Lake Elberta", beginYear: 2016, endYear: 2025, nSpecies: 1,
+      sampleSizes: Array.from({ length: 48 }, () => 1),
+    }]]));
+    const data = await load({
+      locals: owner,
+      params: { locId: "L1328671" },
+      url: new URL("https://birds.test/hotspots/L1328671?tab=monthly&month=12"),
+    } as never);
+    expect(mocks.savedOfficialHotspot).toHaveBeenCalledWith("L1328671");
+    expect(data).toMatchObject({ known: true, verified: true, locName: "Lake Elberta", lat: 30.4297796, lng: -84.3005751 });
+    expect(mocks.hotspotMonthly).toHaveBeenCalled();
+    expect(mocks.recentHotspotObs).not.toHaveBeenCalled();
+  });
+
+  it("with neither cache nor a saved official record, the page stays unverified", async () => {
+    const data = await load({
+      locals: owner,
+      params: { locId: "L1328671" },
+      url: new URL("https://birds.test/hotspots/L1328671?tab=monthly&month=12"),
+    } as never);
+    expect(data).toMatchObject({ verified: false, lat: null, lng: null });
   });
 
   it("checks credentials and ID before any verification work", async () => {

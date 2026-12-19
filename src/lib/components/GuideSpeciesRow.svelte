@@ -159,7 +159,7 @@
         href={mapHref}
         target="_blank"
         rel="noopener"
-        aria-label={`${row.com_name} sightings on eBird's map${placeLabel ? `, ${placeLabel}` : ""}, all years (opens eBird)`}
+        aria-label={`Sightings on eBird's map: ${row.com_name}${placeLabel ? `, ${placeLabel}` : ""}, all years (opens eBird)`}
         >Sightings on eBird's map ↗</a
       >
     </p>
